@@ -166,12 +166,17 @@ def normalize_code(raw: str) -> str:
 
     600519 → 600519.SH；000333 → 000333.SZ；833171/43xxxx → .BJ；920xxx（北交所
     920 号段）→ .BJ；5 位数字 → .HK；已带后缀（.SH/.SZ/.BJ/.HK）原样保留。
+    聚宽风格的 .XSHG/.XSHE 分别转换为 tushare 的 .SH/.SZ。
     """
     s = (raw or "").strip()
     if not s:
         return ""
     if "." in s:
-        return s.upper()
+        normalized = s.upper()
+        for jq_suffix, ts_suffix in ((".XSHG", ".SH"), (".XSHE", ".SZ")):
+            if normalized.endswith(jq_suffix):
+                return normalized[: -len(jq_suffix)] + ts_suffix
+        return normalized
     if not s.isdigit():
         return s
     if len(s) == 5:

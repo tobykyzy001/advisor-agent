@@ -59,7 +59,7 @@ score     = slope_ann × R²
 
 ### 动作一：pool-build —— 按当前景气重建当期池
 
-1. **目录**：`.agents/skills/etf-rotation/references/etf-map.yaml`（随技能提交的方法资产；面板/分发环境从宿主静态端点 `/plugins/advisor-agent/assets/etf-rotation/etf-map.yaml` 下载到 `output/etf-rotation/etf-map.yaml`）。目录分三层：
+1. **目录**：`.agents/skills/etf-rotation/references/etf-map.yaml`（随技能提交的方法资产；面板/分发环境由宿主 `/provision` 在缺失时写入 `output/etf-rotation/etf-map.yaml`，已有目录不覆盖）。目录分三层：
    - **常驻层（layer: base，~11 只）**：跨资产低相关的轮动骨头——A股宽基 4（创业板/中证2000/中证A500/科创100）、美股港股核心 3（纳指/标普/恒生科技）、商品 2（黄金/有色）、债券 1（30年国债）、海外补充 1（日经）。**每次建池全收**——行业同步性高的资产一律不放常驻层。
    - **行业主题层（layer: sector，~28 只）**：每只标注 `sector` 映射关键词（如 人工智能/半导体/创新药/军工/券商/光伏…），供在跟板块映射。
    - **扩展层（layer: extend，~12 只）**：小众跨境与品种（纳指科技/德国/法国/巴西/沙特/白银/豆粕/南方原油等），默认不进当期池，仅板块/主题明确指向时收编。
@@ -86,12 +86,12 @@ score     = slope_ann × R²
 
 - **取数统一走 `fetch_quotes.py`**（自包含纯标准库，直连 tushare REST API）：刷库模式对照本地行情库增量补到最新交易日，行情数据**全程不经过任何 LLM 上下文**。token：`--token` 参数 / 环境变量 `TUSHARE_TOKEN` / 工作区 `.env` / 投研工具面板配置。
 - **无 token 直接拒绝运行**：`fetch_quotes.py` 退出码 2 时如实转告配置 token，**不得回退 akshare、不得编造行情**。
-- **共享行情库**：`output/quotes-store/<ts_code>.csv`（与 `momentum-rotation` / `w-bottom-screener` 共用，只读访问；列 `trade_date/open/high/low/close/vol/pct_chg`，另有第 8 列 `rt` 为盘中临时K线标记，本脚本按列名读取自动忽略、末根 rt=1 时报告标注近收盘价时点）。
+- **共享行情库**：`output/quotes-store/<ts_code>.csv`（与 `momentum-rotation` / `w-bottom-screener` 共用，只读访问；列 `trade_date/open/high/low/close/vol/pct_chg`，另有第 8 列 `rt` 为盘中临时K线标记，本脚本按列名读取自动忽略、末根 rt=1 时报告标注近收盘价时点）。目录兼容聚宽 `.XSHG/.XSHE` 后缀，取数与读库时统一转为 tushare `.SH/.SZ`。
 - **盘中/近收盘出信号（`--realtime`，三态、默认 auto）**：tushare 日线收盘后才发布，尾盘要按当日近收盘价出信号——刷库命令默认 auto 即可（北京时间 09:30–15:30 自动叠加，免 token；窗口外可显式 `--realtime on` 强制、`--realtime off` 关闭）：用公开实时报价（腾讯优先、新浪兜底）给库内补今日临时K线（rt=1），本脚本读库自动用上并标注「近收盘价时点，建议收盘后复核」；收盘后重新刷库自动覆盖为正式K线。休市/未开盘/停牌零成交不造K线、港股不支持，均如实跳过。
 
 ## 总流程（两步：刷库 → 读库计算）
 
-> 脚本 `etf_rotation_strategy.py` 自包含单文件（纯标准库、零 quantify 依赖），随插件包分发、由宿主静态端点 `/plugins/advisor-agent/assets/workspace-init/etf_rotation_strategy.py` 提供下载。
+> 脚本 `etf_rotation_strategy.py` 自包含单文件（纯标准库、零 quantify 依赖），随插件包分发；面板投递前由宿主 `/provision` 预置到目标工作区 `scripts/`，会话内不下载插件资产。
 
 ```bash
 # 第 1 步：刷库（对照 output/quotes-store/ 增量补到最新；新票/不足 45 根的全量取近 120 自然日）
@@ -114,7 +114,7 @@ python scripts/etf_rotation_strategy.py \
 - 回写 `output/etf-rotation/state.json`（含 as_of / k / buffer / target / defensive / positions），供下一轮「老仓缓冲」使用。
 - `--plan` 仅诊断：打印每只的库内根数/最后交易日/待补区间，不取数。
 - 复审（可回顾）：每次运行的 plan 报告落盘即历史档案；周报/月报复盘时回看持仓表与调仓变动即可，必要时对单只标的用 `stock-valuation` 复核。
-- 无面板直连时脚本就在仓库内 `src/workspace-init/`（面板场景则从端点下载到 `scripts/`，两条路径命令其余部分完全一致）。
+- 无面板直连时脚本就在仓库内 `src/workspace-init/`（面板场景由宿主预置到 `scripts/`，两条路径命令其余部分完全一致）。
 
 ## 实测背书（聚宽，2016-01-01 ~ 2026-06-30，佣金万 1 + 滑点万 5 往返，¥100000）
 

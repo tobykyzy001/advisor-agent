@@ -167,6 +167,8 @@ def test_resolve_token_missing_exits_2(tmp_path, capsys, monkeypatch):
     ("159915", "159915.SZ"),        # 深市 ETF 简写
     ("600519.SH", "600519.SH"),
     ("00700.hk", "00700.HK"),
+    ("159915.XSHE", "159915.SZ"),  # 聚宽后缀转换为 tushare 后缀
+    ("511090.XSHG", "511090.SH"),
     ("  600519  ", "600519.SH"),
     ("", ""),
 ])

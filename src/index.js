@@ -137,6 +137,9 @@ const PROVISION_ASSETS = new Map([
   ['scripts/report_reader.py', REPORT_READER_PATH],
   ['scripts/w_bottom_screen.py', WB_SCREEN_PATH],
   ['scripts/momentum_strategy.py', MOMENTUM_PATH],
+  ['scripts/etf_rotation_strategy.py', ETF_ROTATION_PATH],
+  // ETF 目录是用户可补录的运行时资产，缺失才初始化，不能随每次投递覆盖。
+  ['output/etf-rotation/etf-map.yaml', ETF_MAP_PATH],
   ['scripts/transcribe_video.py', TRANSCRIBE_PATH],
   ['scripts/manage_watchlist.py', WATCHLIST_PATH],
   ['scripts/prosperity_state.py', PROSPERITY_STATE_PATH],
@@ -394,8 +397,13 @@ export function createProvisionHandler(logger = console) {
         }
         try {
           mkdirSync(dirname(dest), { recursive: true })
-          writeFileSync(dest, content)
+          // flag wx 原子实现「不存在才创建」，保留用户在运行时目录中的补录。
+          writeFileSync(dest, content, { flag: key === 'output/etf-rotation/etf-map.yaml' ? 'wx' : 'w' })
         } catch (e) {
+          if (key === 'output/etf-rotation/etf-map.yaml' && e?.code === 'EEXIST') {
+            written.push(key)
+            continue
+          }
           logger.error?.(`advisor-agent: provision write failed: ${dest}: ${e instanceof Error ? e.message : e}`)
           jsonResponse(res, 500, { error: `write failed: ${key}` })
           return

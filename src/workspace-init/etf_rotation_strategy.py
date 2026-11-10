@@ -1,8 +1,8 @@
 """ETF 动量轮动策略：自包含单文件脚本（纯标准库，可下载即跑，不依赖 quantify 包）。
 
-这是「ETF 池动量轮动」的**唯一可执行真源**，随插件包分发，由宿主静态端点
-`/plugins/advisor-agent/assets/workspace-init/etf_rotation_strategy.py` 提供给目标工作区里的
-agent 下载执行（与 momentum_strategy.py、w_bottom_screen.py 同一分发模式）。
+这是「ETF 池动量轮动」的**唯一可执行真源**，随插件包分发，面板投递前由宿主
+`/provision` 端点预置到目标工作区 scripts/，agent 直接执行，无需下载
+（与 momentum_strategy.py、w_bottom_screen.py 同一分发模式）。
 
 设计约束（与 momentum_strategy.py 一致）：
 - 纯标准库（dataclass / json / argparse / datetime / pathlib / re / math / csv），零第三方依赖。
@@ -186,8 +186,8 @@ def load_pool(path: Path) -> list[PoolItem]:
             f"ETF 池清单不存在：{p}。请先跑 etf-rotation 技能的 pool-build 动作：\n"
             f"  从目录资产 .agents/skills/etf-rotation/references/etf-map.yaml 按在跟景气板块"
             f"映射生成当期池 {p}\n"
-            f"（面板/分发环境：目录经宿主静态端点 /plugins/advisor-agent/assets/etf-rotation/etf-map.yaml"
-            f" 下载；兜底：无在跟板块时先只收目录常驻层 layer: base 全收生成最小池）"
+            f"（面板/分发环境：目录由宿主 /provision 在缺失时预置到 output/etf-rotation/etf-map.yaml；"
+            f"兜底：无在跟板块时先只收目录常驻层 layer: base 全收生成最小池）"
         )
     lines = p.read_text(encoding="utf-8").splitlines()
     items: list[PoolItem] = []
@@ -208,8 +208,13 @@ def load_pool(path: Path) -> list[PoolItem]:
 
 
 def _mk(cur: dict[str, str]) -> PoolItem:
+    code = cur.get("ts_code", "").strip().upper()
+    for jq_suffix, ts_suffix in ((".XSHG", ".SH"), (".XSHE", ".SZ")):
+        if code.endswith(jq_suffix):
+            code = code[: -len(jq_suffix)] + ts_suffix
+            break
     return PoolItem(
-        ts_code=cur.get("ts_code", "").strip(),
+        ts_code=code,
         name=cur.get("name", "").strip(),
         note=cur.get("note", "").strip(),
     )
@@ -806,7 +811,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.history_min is not None:
         p.history_min = args.history_min
     if args.defensive:
-        p.defensive_code = args.defensive
+        code = args.defensive.upper()
+        for jq_suffix, ts_suffix in ((".XSHG", ".SH"), (".XSHE", ".SZ")):
+            if code.endswith(jq_suffix):
+                code = code[: -len(jq_suffix)] + ts_suffix
+                break
+        p.defensive_code = code
 
     pool_path = Path(args.pool)
     store_dir = Path(args.store_dir)
