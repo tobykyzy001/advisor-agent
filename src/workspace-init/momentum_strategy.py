@@ -38,7 +38,13 @@
   方向微弱为负，见 docs/stock_momentum_joinquant.md 10.17）
 
 选股顺序：
-  第一步 过滤（三道关全过才算「合格」）：
+  第零步 票池硬清洗（对齐聚宽 v2.11/v2.15 build_universe，默认全开，CLI 可覆盖）：
+     - 剔除北交所（.BJ/.BJSE 后缀，30cm 涨跌幅易污染动量极值）
+     - 剔除 ST/*ST（观察仓名称含 ST）
+     - 剔除停牌（末根成交量 ≤ 0 或末根日期落后于全池最新信号日）
+     - 剔除次新（库内历史自然日跨度 < 365 日，配合 --full-days 420 刷库）
+     - 流动性下限（近 20 日日均估算成交额 close×vol×100 ≥ 3000 万元）
+  第一步 过滤（清洗关 + 趋势关 + 反追高关 + 数据关全过才算「合格」）：
      - 趋势关：close ≥ MA120（收盘站在 120 日均线上方）
      - 反追高关：close 偏离 MA20 ≤ 28% 且 近 5 日涨幅 ≤ 24%
      - 数据关：过滤后无合格标的则按兜底规则处理
@@ -46,19 +52,31 @@
      （同分按 ts_code 字典序，保证确定）。
   第三步 老仓优先（buffer24）：现有持仓只要在快榜或慢榜任一榜中仍居前 24，直接保留。
   第四步 补满 16 仓：老仓保留完未满 16 只，按「快榜前 8 → 慢榜前 8 → 快榜续扫 → 慢榜续扫」
-     顺序补位，去重，直到凑满 max_positions=16 只（等权，每只 1/16=6.25%）。
+     顺序补位，去重，直到凑满 max_positions=16 只（基准权重每只 1/16=6.25%）。
      （宽度 8→16 源自聚宽同引擎消融 v2.11 实测归因，见 docs/stock_momentum_joinquant.md
      10.13：宽度 8→16 贡献了 2022-2024 的分散收益，与哑铃并列回撤控制主力）
-  第五步 兜底：无合格标的时——有老仓则继续持有老仓（参数 keep_on_empty=True，
+  第五步 兜底：无合格标的时——有老仓则继续持有老仓（参数 hold_on_empty=True，
      可改 False 切「全部退现金」），无老仓则空仓退出（100% 现金）。
 
+波动率目标仓位管理（对齐聚宽 v2.11/v2.15，Barroso & Santa-Clara 2015）：
+  - 默认开启（--use-vol-target true，目标年化波动 18%、窗口 21 个交易日，上限 1.0 只降不加杠杆）。
+  - 基于本地行情库计算组合近 21 日等权日收益的年化实现波动率 σ（优先用当前老仓，无老仓时
+    回退用本期目标组合），股票腿敞口缩放系数 vol_scale = min(1.0, 0.18 / σ)。
+  - 实际单票权重 = (1 / max_positions) × vol_scale，其余仓位留存现金/货币基金；
+    若外层采用 70%/30% 哑铃结构，本系数作用于 70% 股票腿本身。
+
 持仓约束：
-  - 等权：单一标的权重 = 1 / max_positions。
+  - 节奏与频率：**周频策略**（建议每周五 14:45–14:50 调仓一次，与聚宽 run_weekly 一致）。
+    若距上次 state.json 调仓不足 5 个自然日，报告与标准输出会打印周频防误调提醒；
+    周中仅查看排名请传 --dry-run（或设 STRATEGY_MOMENTUM_DECISION_MODE=decision_runs），
+    避免高频换手洗掉老仓。
+  - 等权 + 波动缩放：单一标的权重 = (1 / max_positions) × vol_scale。
   - 退出机制：**纯滚动**。持仓期间没有任何价格型止损在跑——股票跌出快/慢榜前
     buffer_rank（24）名缓冲 → 下次调仓被移出目标组合 → 生成 zero_out 清仓单。
     跌破 MA120 只是失去「新买入资格」，已持仓的仍靠前 24 名缓冲决定去留。
   - 流动性：单票下单量 ≤ 信号日成交量 × max_trade_vol_ratio（默认 10%）。
-  - 节奏：信号日（T）收盘算信号，按 T 日收盘价成交；回滚开关见 STRATEGY_MOMENTUM_DECISION_MODE。
+  - 成交口径：信号日（T）收盘算信号，按 T 日收盘价成交；回滚开关见 --dry-run /
+    STRATEGY_MOMENTUM_DECISION_MODE。
 
 fail-closed（数据安全）：
   - 池内历史数据覆盖率 < coverage_min（默认 95%）→ 不出信号（no_signal）。
@@ -102,12 +120,13 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from statistics import median
+from statistics import median, pstdev
 
 #: 数据门禁：库内最后交易日距今超过该自然日数视为数据过期（覆盖周末与长假，与 w_bottom_screen.py 一致）
 MAX_STALE_DAYS = 10
@@ -171,6 +190,19 @@ class StrategyParams:
     hold_on_empty: bool = True     # 兜底：无合格标的时是否继续持有老仓（False=全退现金）
     market_guard: bool = False     # 大盘状态关开关：默认关（v2.15 实测期望值≈0、
                                    # 方向微弱为负）；True 时下行冻结新增、老仓原样保留
+    # ── 票池硬清洗（对齐聚宽 v2.11/v2.15 build_universe） ────────────────
+    exclude_bj: bool = True        # 剔除北交所（.BJ/.BJSE，30cm 涨跌幅污染动量极值）
+    exclude_st: bool = True        # 剔除 ST/*ST（按观察仓名称含 ST 识别）
+    exclude_paused: bool = True    # 剔除停牌（末根零成交或末根日期落后于信号日）
+    min_list_days: int = 365       # 次新门槛：库内历史自然日跨度下限（0=关闭）
+    min_avg_amount: float = 3e7    # 流动性门槛：近 20 日均估算成交额下限（元，默认 3000 万；0=关闭）
+    # ── 波动率目标仓位（对齐聚宽 v2.11/v2.15 SKILL_VOL_TARGET_DEF） ──────
+    use_vol_target: bool = True    # 21 日实现波动率目标刹车（False 关闭）
+    vol_target: float = 0.18       # 目标年化波动率（默认 18%，设 0 等效关闭）
+    vol_win: int = 21              # 实现波动估计窗口（交易日，默认 21≈1 个月）
+    vol_cap: float = 1.0           # 敞口缩放上限（1.0=只降不加杠杆）
+    # ── 周频防误调提醒 ───────────────────────────────────────────────────
+    rebalance_min_days: int = 5    # 距上次 state.json 调仓少于该自然日数时提示（0=关闭）
 
 
 @dataclass
@@ -196,9 +228,12 @@ class Decision:
     close: float = 0.0
     dev_ma20: float = 0.0      # 现价 / MA20 - 1
     rush5: float = 0.0         # 近 5 日涨幅
-    volume: float = 0.0        # 信号日成交量（流动性约束用）
+    volume: float = 0.0        # 信号日成交量（流动性约束用，单位：手）
+    avg_amount20: float = 0.0  # 近 20 日均估算成交额（元，close × vol × 100）
+    list_span_days: int = 0    # 库内首根至末根自然日跨度（次新过滤用）
+    is_paused: bool = False    # 末根零成交或末根交易日落后于全池最新信号日
     has_history: bool = False  # 历史是否达标（≥ history_min）
-    qualified: bool = False    # 三关过滤是否合格
+    qualified: bool = False    # 清洗关 + 三道过滤关是否合格
     filter_reasons: list[str] = field(default_factory=list)
     rank_fast: int = 0         # 快榜排名（0 表示未上榜/不合格）
     rank_slow: int = 0         # 慢榜排名
@@ -215,6 +250,9 @@ class Decision:
             "dev_ma20": round(self.dev_ma20, 4),
             "rush5": round(self.rush5, 4),
             "volume": round(self.volume, 0),
+            "avg_amount20": round(self.avg_amount20, 0),
+            "list_span_days": self.list_span_days,
+            "is_paused": self.is_paused,
             "has_history": self.has_history,
             "qualified": self.qualified,
             "filter_reasons": self.filter_reasons,
@@ -373,8 +411,19 @@ def ma(closes: list[float], window: int) -> float | None:
     return sum(seg) / len(seg)
 
 
-def compute_metrics(series: Series, p: StrategyParams) -> Decision:
-    """对单只股票计算全部动量/均线指标。数据不足时 has_history=False。
+def _is_bj(ts_code: str) -> bool:
+    """是否为北交所标的（.BJ / .BJSE 后缀）。"""
+    return ts_code.strip().upper().endswith((".BJ", ".BJSE"))
+
+
+def _is_st(name: str) -> bool:
+    """按观察仓名称识别 ST / *ST 标的（不区分大小写）。"""
+    return "ST" in (name or "").upper()
+
+
+def compute_metrics(series: Series, p: StrategyParams,
+                    ref_date: date | None = None) -> Decision:
+    """对单只股票计算全部动量/均线与清洗指标。数据不足时 has_history=False。
 
     全部指标基于前复权收盘价（series.adj_closes）计算；Decision.close 仍记录
     真实收盘价（报告与流动性约束用），mom/MA/偏离/近5日均为前复权口径。
@@ -382,6 +431,18 @@ def compute_metrics(series: Series, p: StrategyParams) -> Decision:
     与主流程门禁构成双保险。
     """
     d = Decision(ts_code=series.symbol)
+    if series.bars:
+        d.close = series.bars[-1].close
+        d.volume = series.bars[-1].volume
+        d.list_span_days = (series.bars[-1].date - series.bars[0].date).days
+        d.is_paused = (d.volume <= 0) or (
+            ref_date is not None and series.bars[-1].date < ref_date
+        )
+        amt_bars = series.bars[-p.ma_short:] if p.ma_short > 0 else series.bars[-20:]
+        if amt_bars:
+            # tushare daily 的 vol 单位为手（100 股），close × vol × 100 估算日成交额（元）
+            d.avg_amount20 = sum(b.close * b.volume * 100.0 for b in amt_bars) / len(amt_bars)
+
     closes = series.adj_closes
     if not series.adj_ok:
         d.filter_reasons.append("pct_chg 缺失或断链，无法前复权计算")
@@ -393,13 +454,11 @@ def compute_metrics(series: Series, p: StrategyParams) -> Decision:
 
     m20, m120, m60 = mom(closes, p.win_short), mom(closes, p.win_mid), mom(closes, p.win_market)
     a20, a120 = ma(closes, p.ma_short), ma(closes, p.ma_trend)
-    d.close = series.bars[-1].close
     d.mom20 = m20 if m20 is not None else 0.0
     d.mom120 = m120 if m120 is not None else 0.0
     d.mom60 = m60 if m60 is not None else 0.0
     d.ma20 = a20 if a20 is not None else 0.0
     d.ma120 = a120 if a120 is not None else 0.0
-    d.volume = series.bars[-1].volume
     if a20:
         d.dev_ma20 = d.close / a20 - 1.0
     if len(closes) >= p.rush_window + 1 and closes[-1 - p.rush_window]:
@@ -408,10 +467,26 @@ def compute_metrics(series: Series, p: StrategyParams) -> Decision:
 
 
 def _filter(d: Decision, p: StrategyParams) -> None:
-    """三道过滤关（趋势关 / 反追高关 / 数据关）。结果写回 d.qualified。"""
+    """票池硬清洗 + 三道过滤关（趋势关 / 反追高关 / 数据关）。结果写回 d.qualified。"""
     reasons: list[str] = []
+    if p.exclude_bj and _is_bj(d.ts_code):
+        reasons.append("北交所标的（默认剔除）")
+    if p.exclude_st and _is_st(d.name):
+        reasons.append("ST/*ST 标的（默认剔除）")
+    if p.exclude_paused and d.is_paused:
+        reasons.append("停牌或最新交易日无成交")
     if not d.has_history:
         reasons.append("历史数据不足")
+    else:
+        if p.min_list_days > 0 and d.list_span_days < p.min_list_days:
+            reasons.append(
+                f"库内历史跨度仅 {d.list_span_days} 自然日，不足次新门槛 {p.min_list_days} 日"
+            )
+        if p.min_avg_amount > 0 and d.avg_amount20 < p.min_avg_amount:
+            reasons.append(
+                f"近 {p.ma_short} 日均成交额 {d.avg_amount20 / 1e4:.0f} 万，"
+                f"低于 {p.min_avg_amount / 1e4:.0f} 万"
+            )
     if d.ma120 and d.close < d.ma120:
         reasons.append(f"收盘 {d.close:.2f} 在 MA120({d.ma120:.2f}) 下方")
     if d.dev_ma20 > p.ma_dev_max:
@@ -420,6 +495,45 @@ def _filter(d: Decision, p: StrategyParams) -> None:
         reasons.append(f"近 {p.rush_window} 日涨幅 {d.rush5:.2%} 超上限 {p.rush_max:.2%}")
     d.filter_reasons = reasons
     d.qualified = not reasons
+
+
+def compute_vol_target(
+    series_map: dict[str, Series],
+    basket: list[str],
+    p: StrategyParams,
+) -> tuple[float, float | None, int]:
+    """计算 21 日组合实现年化波动率与敞口缩放系数（Barroso & Santa-Clara 2015）。
+
+    口径与聚宽 v2.11/v2.15（SKILL_VOL_TARGET_DEF）一致：
+    - 取 basket 内标的近 vol_win 个交易日的等权日涨跌幅；
+    - 总体标准差 × sqrt(250) 得年化实现波动率 σ；
+    - vol_scale = min(vol_cap, vol_target / σ)（只降不加杠杆）；
+    - 关闭、标的无数据、有效交易日不足 max(10, vol_win - 3) 或 σ≤1e-6 时回退 1.0。
+
+    返回 (vol_scale, realized_vol, used_days)。
+    """
+    if not p.use_vol_target or p.vol_target <= 0 or p.vol_win <= 0 or not basket:
+        return 1.0, None, 0
+    by_date: dict[date, list[float]] = {}
+    for code in basket:
+        s = series_map.get(code)
+        if s is None or not s.bars:
+            continue
+        for b in s.bars:
+            if b.pct_chg is not None:
+                by_date.setdefault(b.date, []).append(b.pct_chg / 100.0)
+    if not by_date:
+        return 1.0, None, 0
+    recent_dates = sorted(by_date)[-p.vol_win:]
+    min_days = max(10, p.vol_win - 3)
+    if len(recent_dates) < min_days:
+        return 1.0, None, len(recent_dates)
+    rets = [sum(by_date[dt]) / len(by_date[dt]) for dt in recent_dates]
+    vol = pstdev(rets) * math.sqrt(250.0)
+    if vol <= 1e-6:
+        return 1.0, vol, len(rets)
+    scale = min(p.vol_cap, p.vol_target / vol)
+    return scale, vol, len(rets)
 
 
 def market_regime(decisions: list[Decision], p: StrategyParams) -> str:
@@ -707,15 +821,21 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
     coverage = covered / total if total else 0.0
     no_signal = coverage < p.coverage_min
 
-    decisions = [compute_metrics(s, p) for s in series_list]
+    # 信号日 = 数据中出现的最后一个交易日期（成交 = 该日收盘价）；先于指标计算，用于识别停牌
+    last_dates = [s.bars[-1].date for s in series_list if s.bars]
+    signal_date_obj = max(last_dates) if last_dates else None
+    signal_date = signal_date_obj.isoformat() if signal_date_obj else ""
+
+    decisions = [compute_metrics(s, p, ref_date=signal_date_obj) for s in series_list]
     for d in decisions:
-        if d.has_history:
-            d.name = name_map.get(d.ts_code, "")
+        d.name = name_map.get(d.ts_code, "")
         _filter(d, p)
     regime = market_regime(decisions, p)
 
-    # 老仓读取
+    # 老仓读取（保留上次调仓日用于周频护栏检查）
     state = load_state(state_path) if state_path else {"positions": [], "cash_pct": 1.0}
+    prev_as_of_str = str(state.get("as_of") or "").strip()
+    prev_as_of = _to_date(prev_as_of_str)
     current = {h["ts_code"] for h in state.get("positions", [])}
 
     # ── 目标持仓决策（顺序严格，与策略五步法一致） ─────────────────────────
@@ -736,11 +856,58 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
         if not target and current and p.hold_on_empty:
             target = sorted(current)
 
-    weight = 1.0 / p.max_positions if p.max_positions else 0.0
+    # 21 日组合波动率目标（优先用当前老仓估算，无老仓时回退用本期目标组合）
+    series_map = {s.symbol: s for s in series_list}
+    cur_in_store = [c for c in sorted(current) if c in series_map]
+    if cur_in_store:
+        vol_basket = cur_in_store
+        vol_source = f"当前老仓（{len(vol_basket)} 只）"
+    else:
+        vol_basket = [c for c in target if c in series_map]
+        vol_source = f"本期目标组合（{len(vol_basket)} 只）"
+    vol_scale, realized_vol, vol_days = compute_vol_target(series_map, vol_basket, p)
 
-    # 信号日 = 数据中出现的最后一个交易日期（成交 = 该日收盘价）
-    last_dates = [s.bars[-1].date for s in series_list if s.bars]
-    signal_date = max(last_dates).isoformat() if last_dates else ""
+    base_weight = 1.0 / p.max_positions if p.max_positions else 0.0
+    weight = base_weight * vol_scale
+    equity_pct = min(1.0, len(target) * weight)
+    cash_pct = max(0.0, 1.0 - equity_pct)
+
+    # 票池清洗统计（用于摘要展示）
+    clean_parts: list[str] = []
+    if p.exclude_bj:
+        n_bj = sum(1 for d in decisions if _is_bj(d.ts_code))
+        if n_bj:
+            clean_parts.append(f"北交所 {n_bj}")
+    if p.exclude_st:
+        n_st = sum(1 for d in decisions if _is_st(d.name))
+        if n_st:
+            clean_parts.append(f"ST {n_st}")
+    if p.exclude_paused:
+        n_ps = sum(1 for d in decisions if d.is_paused)
+        if n_ps:
+            clean_parts.append(f"停牌 {n_ps}")
+    if p.min_list_days > 0:
+        n_sub = sum(
+            1 for d in decisions if d.has_history and d.list_span_days < p.min_list_days
+        )
+        if n_sub:
+            clean_parts.append(f"次新(<{p.min_list_days}日) {n_sub}")
+    if p.min_avg_amount > 0:
+        n_liq = sum(
+            1 for d in decisions if d.has_history and d.avg_amount20 < p.min_avg_amount
+        )
+        if n_liq:
+            clean_parts.append(f"低成交额(<{p.min_avg_amount / 1e4:.0f}万) {n_liq}")
+
+    # 周频防误调检查：距上次调仓不足 rebalance_min_days 自然日时提示
+    days_since_prev: int | None = None
+    if prev_as_of is not None and signal_date_obj is not None:
+        days_since_prev = (signal_date_obj - prev_as_of).days
+    weekly_warn = (
+        p.rebalance_min_days > 0
+        and days_since_prev is not None
+        and 0 <= days_since_prev < p.rebalance_min_days
+    )
 
     # 组装报告：摘要（lines）随标准输出打印、进入会话上下文；
     # 「逐只动量与过滤」全池明细（detail_lines）只写入 md 报告，标准输出仅提示文件位置
@@ -751,8 +918,20 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
     lines.append("")
     lines.append(f"- 生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     lines.append(f"- 信号日：{signal_date}（按 T 日收盘价成交）")
+    lines.append("- 策略频率：周频（建议每周五 14:45–14:50 调仓一次，与聚宽回测口径一致）")
+    if current:
+        lines.append(
+            f"- 老仓状态：已载入 {len(current)} 只"
+            f"（上次调仓日：{prev_as_of_str or '未知'}）"
+        )
+    else:
+        lines.append("- 老仓状态：无老仓记录（首次运行或 state.json 为空，本期全部按新增处理）")
     lines.append(f"- 观察池标的数：{total}")
     lines.append(f"- 数据覆盖率：{coverage:.1%}")
+    if clean_parts:
+        lines.append(f"- 票池硬清洗剔除：{'、'.join(clean_parts)}（按规则去重后计入过滤）")
+    else:
+        lines.append("- 票池硬清洗：已启用（北交所/ST/停牌/次新/3000万成交额），本期无触发")
     lines.append("- 复权口径：前复权（pct_chg 复利连乘；mom/MA 均为前复权价计算，"
                  "现价为真实收盘价）")
     if rt_codes:
@@ -763,10 +942,34 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
     if regime == "down":
         regime_note = "（冻结新增）" if p.market_guard else "（大盘状态关已关闭，照常选股）"
     lines.append(f"- 大盘状态（mom60 中位数）：{regime}{regime_note}")
+    if p.use_vol_target and p.vol_target > 0:
+        if realized_vol is not None:
+            lines.append(
+                f"- 波动率目标（{p.vol_target:.0%}/{p.vol_win}日）："
+                f"实现年化波动 {realized_vol:.1%}（{vol_source}，近 {vol_days} 日）→ "
+                f"股票腿敞口缩放 {vol_scale:.1%}"
+            )
+        else:
+            lines.append(
+                f"- 波动率目标（{p.vol_target:.0%}/{p.vol_win}日）："
+                f"样本不足（{vol_days} 日），敞口维持 100.0%"
+            )
+    else:
+        lines.append("- 波动率目标：已关闭（股票腿敞口 100.0%）")
     lines.append(f"- 信号：{signal}")
-    lines.append(f"- 目标持仓：{len(target)} / {p.max_positions}（每只权重 {weight:.2%}，现金 {(1 - len(target)*weight):.2%}）")
+    lines.append(
+        f"- 目标持仓：{len(target)} / {p.max_positions}"
+        f"（单票权重 {weight:.2%}，基准 {base_weight:.2%} × 敞口 {vol_scale:.1%}；"
+        f"股票腿实投 {equity_pct:.2%}，腿内现金 {cash_pct:.2%}）"
+    )
     lines.append("")
 
+    if weekly_warn:
+        lines.append(
+            f"> ⚠️ 周频提醒：距上次调仓（{prev_as_of_str}）仅 {days_since_prev} 自然日"
+            f"（不足 {p.rebalance_min_days} 日）。本策略为周频调仓，周中仅查看排名"
+            "请加 `--dry-run`（不回写 state.json），避免高频换手洗掉老仓。"
+        )
     if no_signal:
         lines.append("> ⚠️ 数据覆盖率低于下限，策略 fail-closed，本日不出新信号。")
         if target:
@@ -826,7 +1029,10 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
                 elif not d.qualified:
                     why = "过滤不合格：" + "；".join(d.filter_reasons)
                 else:
-                    why = f"快榜第 {d.rank_fast} / 慢榜第 {d.rank_slow}，均跌出前 {p.buffer_rank} 名缓冲"
+                    why = (
+                        f"快榜第 {d.rank_fast} / 慢榜第 {d.rank_slow}，"
+                        f"均跌出前 {p.buffer_rank} 名缓冲"
+                    )
                 lines.append(f"| {code} | {nm} | {rf} | {rs} | {why} |")
             lines.append("")
         if added:
@@ -847,16 +1053,23 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
     # 标准输出仅在末尾提示该章节的文件位置（见下方 print）。
     detail_lines.append("## 逐只动量与过滤")
     detail_lines.append("")
-    detail_lines.append("| 代码 | 名称 | mom20 | mom120 | mom60 | MA120 | 现价 | 偏离MA20 | 近5日 | 合格 | 快榜 | 慢榜 | 过滤原因 |")
+    detail_lines.append(
+        "| 代码 | 名称 | mom20 | mom120 | mom60 | MA120 | 现价 | 偏离MA20 | 近5日 "
+        "| 合格 | 快榜 | 慢榜 | 过滤原因 |"
+    )
     detail_lines.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for d in sorted(decisions, key=lambda x: x.ts_code):
         if not d.has_history:
-            detail_lines.append(f"| {d.ts_code} | {d.name} | - | - | - | - | - | - | - | 否 | - | - | {'；'.join(d.filter_reasons)} |")
+            detail_lines.append(
+                f"| {d.ts_code} | {d.name} | - | - | - | - | - | - | - | 否 | - | - "
+                f"| {'；'.join(d.filter_reasons)} |"
+            )
             continue
         detail_lines.append(
-            f"| {d.ts_code} | {d.name} | {d.mom20:.1%} | {d.mom120:.1%} | {d.mom60:.1%} | {d.ma120:.2f} "
-            f"| {d.close:.2f} | {d.dev_ma20:.1%} | {d.rush5:.1%} | {'是' if d.qualified else '否'} "
-            f"| {d.rank_fast or '-'} | {d.rank_slow or '-'} | {'；'.join(d.filter_reasons) or '-'} |"
+            f"| {d.ts_code} | {d.name} | {d.mom20:.1%} | {d.mom120:.1%} | {d.mom60:.1%} "
+            f"| {d.ma120:.2f} | {d.close:.2f} | {d.dev_ma20:.1%} | {d.rush5:.1%} "
+            f"| {'是' if d.qualified else '否'} | {d.rank_fast or '-'} | {d.rank_slow or '-'} "
+            f"| {'；'.join(d.filter_reasons) or '-'} |"
         )
 
     out_path = out_dir / f"plan_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
@@ -864,16 +1077,20 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
     # md 报告 = 摘要 + 逐只明细（全量落盘，供人工查阅）
     out_path.write_text("\n".join(lines + detail_lines), encoding="utf-8")
 
-    # 回写 state.json（含新目标持仓与等权权重）
+    # 回写 state.json（含新目标持仓、波动率目标缩放与有效权重）
     new_positions: list[dict] = []
     for code in target:
         new_positions.append({
             "ts_code": code,
-            "weight": weight,
+            "weight": round(weight, 6),
         })
     new_state = {
         "as_of": signal_date,
-        "cash_pct": round(max(0.0, 1.0 - len(target) * weight), 4),
+        "cash_pct": round(cash_pct, 4),
+        "equity_pct": round(equity_pct, 4),
+        "vol_target_enabled": bool(p.use_vol_target and p.vol_target > 0),
+        "realized_vol": round(realized_vol, 4) if realized_vol is not None else None,
+        "vol_scale": round(vol_scale, 4),
         "signal": signal,
         "regime": regime,
         "target": target,
@@ -888,7 +1105,8 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
           f"（避免长表占满会话上下文）。")
     print(f"报告已保存：{out_path}")
     if not write_plan:
-        print("[降级] STRATEGY_MOMENTUM_DECISION_MODE=decision_runs：仅产出决策快照，未回写持仓状态。")
+        print("[只读快照] 已启用 --dry-run 或 STRATEGY_MOMENTUM_DECISION_MODE=decision_runs："
+              "仅产出决策快照，未回写持仓状态。")
     elif state_path:
         print(f"持仓状态已回写：{state_path}")
     return 0
@@ -900,6 +1118,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="观察仓标的池 YAML 路径")
     ap.add_argument("--plan", action="store_true",
                     help="仅诊断：打印观察仓清单与库内每只状态（不取数、不计算）")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="只读快照模式：正常产出报告，但不回写 state.json（周中查看排名用）")
     ap.add_argument("--out-dir", default="output/momentum",
                     help="信号报告输出目录（默认 output/momentum）")
     ap.add_argument("--store", default="output/quotes-store",
@@ -924,12 +1144,32 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--market-guard", choices=["true", "false"], default="false",
                     help="大盘状态关开关：默认 false 关闭（下行也照常选股，状态照常计算展示）；"
                          "true 时下行冻结新增、老仓原样保留（v2.15 实测该关期望值≈0）")
+    ap.add_argument("--exclude-bj", choices=["true", "false"], default="true",
+                    help="票池清洗：剔除北交所（.BJ/.BJSE，默认 true）")
+    ap.add_argument("--exclude-st", choices=["true", "false"], default="true",
+                    help="票池清洗：剔除 ST/*ST 标的（默认 true）")
+    ap.add_argument("--exclude-paused", choices=["true", "false"], default="true",
+                    help="票池清洗：剔除停牌或最新交易日零成交标的（默认 true）")
+    ap.add_argument("--min-list-days", type=int, default=365,
+                    help="票池清洗：次新门槛，库内自然日跨度下限（默认 365 日，0 关闭）")
+    ap.add_argument("--min-avg-amount", type=float, default=3e7,
+                    help="票池清洗：近 20 日均估算成交额下限（元，默认 3e7=3000万，0 关闭）")
+    ap.add_argument("--use-vol-target", choices=["true", "false"], default="true",
+                    help="波动率目标仓位刹车（对齐聚宽 v2.11/v2.15，默认 true）")
+    ap.add_argument("--vol-target", type=float, default=0.18,
+                    help="目标年化波动率（默认 0.18=18%%；设为 0 等效关闭）")
+    ap.add_argument("--vol-win", type=int, default=21,
+                    help="实现波动率估计窗口（交易日，默认 21）")
+    ap.add_argument("--min-rebalance-days", type=int, default=5,
+                    help="周频提醒阈值：距上次调仓少于该自然日数时提示（默认 5，0 关闭）")
     args = ap.parse_args(argv)
 
-    # 一键回滚/降级开关（环境变量 STRATEGY_MOMENTUM_DECISION_MODE=decision_runs）：
-    # 置为 decision_runs 时，脚本只产出「决策快照」（排名/过滤/目标持仓的确定性结果），
-    # 不回写持仓状态 state.json——用于研究核对或执行链故障时一键降级，避免误写下一轮的「老仓」依据。
-    write_plan = os.getenv("STRATEGY_MOMENTUM_DECISION_MODE", "").strip() != "decision_runs"
+    # 一键回滚/只读快照开关（--dry-run 或环境变量 STRATEGY_MOMENTUM_DECISION_MODE=decision_runs）：
+    # 启用时脚本只产出决策快照，不回写持仓状态 state.json，避免周中看盘或故障时误洗老仓。
+    write_plan = (
+        (not args.dry_run)
+        and os.getenv("STRATEGY_MOMENTUM_DECISION_MODE", "").strip() != "decision_runs"
+    )
 
     if args.plan:
         return _plan(Path(args.watchlist), Path(args.store), history_min=args.history_min)
@@ -951,6 +1191,15 @@ def main(argv: list[str] | None = None) -> int:
         history_min=args.history_min,
         hold_on_empty=args.hold_on_empty == "true",
         market_guard=args.market_guard == "true",
+        exclude_bj=args.exclude_bj == "true",
+        exclude_st=args.exclude_st == "true",
+        exclude_paused=args.exclude_paused == "true",
+        min_list_days=args.min_list_days,
+        min_avg_amount=args.min_avg_amount,
+        use_vol_target=args.use_vol_target == "true",
+        vol_target=args.vol_target,
+        vol_win=args.vol_win,
+        rebalance_min_days=args.min_rebalance_days,
     )
     state_path = Path(args.state) if args.state else Path("output/momentum/state.json")
     return _run(Path(args.watchlist), state_path, p, Path(args.out_dir),

@@ -84,7 +84,8 @@ def test_ma_insufficient():
 # ─────────────────────────────────────────────────────────────────────────
 
 
-def _bar(d: date, c: float, vol: float = 100.0, pct_chg: float | None = None) -> dict:
+def _bar(d: date, c: float, vol: float = 5000.0, pct_chg: float | None = None) -> dict:
+    # 默认 vol=5000 手 × 100 股 × 100 元 = 5000 万元，高于 3000 万流动性门槛
     return {"trade_date": d.strftime("%Y%m%d"), "open": c, "high": c, "low": c,
             "close": c, "vol": vol, "pct_chg": pct_chg}
 
@@ -111,14 +112,14 @@ def _series(symbol: str, rows: list[dict]) -> Series:
 
 
 def _make_series(symbol: str, n: int, start: float = 100.0, step: float = 1.0,
-                 start_date: date = date(2024, 1, 1)) -> Series:
-    """生成 n 根逐日 +step 的确定性序列（日期用「每根 +1 天」模拟交易日，足够算指标）。"""
+                 start_date: date = date(2024, 1, 1), day_step: int = 1) -> Series:
+    """生成 n 根逐日 +step 的确定性序列（day_step 可拉开自然日跨度以通过次新门槛）。"""
     rows = []
     d = start_date
     for i in range(n):
         c = start + i * step
         rows.append(_bar(d, c))
-        d = d + timedelta(days=1)
+        d = d + timedelta(days=day_step)
     return _series(symbol, _fill_pct(rows))
 
 
@@ -199,8 +200,8 @@ def test_filter_dev_ma20_too_much():
 
 
 def test_filter_pass():
-    """平稳微升序列：三道关全过。"""
-    s = _make_series("F.SH", 130, start=100.0, step=0.2)  # 温和上涨
+    """平稳微升序列（满一年上市且成交额达标）：清洗关与三道过滤关全过。"""
+    s = _make_series("F.SH", 130, start=100.0, step=0.2, day_step=3)  # 温和上涨，跨度 387 自然日
     dec = compute_metrics(s, StrategyParams())
     m._filter(dec, StrategyParams())
     assert dec.qualified is True
@@ -407,8 +408,9 @@ def _decline_rebound_rows(n: int = 130, end: date | None = None) -> list[dict]:
         end = date.today()
     closes = [100.0] * 60 + [108.0] * 10 + [88.0] * 50 + [86.0 + i for i in range(10)]
     assert len(closes) == n, "本用例固定 130 根窗口"
-    d0 = end - timedelta(days=n - 1)
-    return _fill_pct([_bar(d0 + timedelta(days=i), c) for i, c in enumerate(closes)])
+    # 每根间隔 3 自然日（共跨 387 自然日 ≥ 365 次新门槛），末根严格落在 end
+    d0 = end - timedelta(days=(n - 1) * 3)
+    return _fill_pct([_bar(d0 + timedelta(days=i * 3), c) for i, c in enumerate(closes)])
 
 
 def _run_strategy(tmp_path, extra_args: list[str]):
@@ -582,8 +584,10 @@ def test_e2e_all_pool_codes_participate(tmp_path):
     watchlist = _write_watchlist(tmp_path, codes)
     store = tmp_path / "store"
     today = date.today()
-    # 温和上涨全合格：130 根、末根=今天
-    rows = _fill_pct([_bar(today - timedelta(days=(129 - i)), 100.0 + i * 0.2) for i in range(130)])
+    # 温和上涨全合格：130 根（跨度 387 自然日）、末根=今天
+    rows = _fill_pct([
+        _bar(today - timedelta(days=(129 - i) * 3), 100.0 + i * 0.2) for i in range(130)
+    ])
     _write_store(store, {c: rows for c in codes})
     state = tmp_path / "state.json"
     rc = m.main(["--watchlist", str(watchlist), "--state", str(state),
@@ -635,10 +639,14 @@ def test_e2e_removed_positions_reported(tmp_path, capsys):
     watchlist = _write_watchlist(tmp_path, codes)
     store = tmp_path / "store"
     today = date.today()
-    up_rows = _fill_pct([_bar(today - timedelta(days=(129 - i)), 100.0 + i * 0.2) for i in range(130)])
+    up_rows = _fill_pct([
+        _bar(today - timedelta(days=(129 - i) * 3), 100.0 + i * 0.2) for i in range(130)
+    ])
     # HOLD.SH：125 根 100 平稳 + 末 5 根暴跌到 50 → close 50 < MA120(≈97.5)，趋势关不过
-    crash_rows = _fill_pct([_bar(today - timedelta(days=(129 - i)), 100.0) for i in range(125)]
-                           + [_bar(today - timedelta(days=(4 - i)), 50.0) for i in range(5)])
+    crash_rows = _fill_pct(
+        [_bar(today - timedelta(days=(129 - i) * 3), 100.0) for i in range(125)]
+        + [_bar(today - timedelta(days=(4 - i) * 3), 50.0) for i in range(5)]
+    )
     _write_store(store, {"N1.SH": up_rows, "N2.SH": up_rows, "HOLD.SH": crash_rows})
     state = tmp_path / "state.json"
     state.write_text(json.dumps({
@@ -768,15 +776,15 @@ def test_e2e_exdiv_stock_not_killed_by_trend_gate(tmp_path):
     # 再 5 根 75→76 温和走势。不复权：close=76 < MA120(≈130) 趋势关杀；前复权：完好。
     rows = []
     for i in range(124):
-        rows.append(_bar(today - timedelta(days=129 - i), 100.0 + i * 0.4))
-    rows.append(_bar(today - timedelta(days=5), 75.0, pct_chg=0.0))   # 拆股日：真实涨跌幅 0
+        rows.append(_bar(today - timedelta(days=(129 - i) * 3), 100.0 + i * 0.4))
+    rows.append(_bar(today - timedelta(days=5 * 3), 75.0, pct_chg=0.0))   # 拆股日：真实涨跌幅 0
     for i in range(5):
-        rows.append(_bar(today - timedelta(days=4 - i), 75.0 + (i + 1) * 0.2,
+        rows.append(_bar(today - timedelta(days=(4 - i) * 3), 75.0 + (i + 1) * 0.2,
                          pct_chg=0.266))  # 拆股后温和续涨
     _write_store(store, {"SPLIT.SH": _fill_pct(rows)})
     # N1.SH：普通温和上涨对照股
     _write_store(store, {"N1.SH": _fill_pct(
-        [_bar(today - timedelta(days=(129 - i)), 100.0 + i * 0.2) for i in range(130)])})
+        [_bar(today - timedelta(days=(129 - i) * 3), 100.0 + i * 0.2) for i in range(130)])})
     state = tmp_path / "state.json"
     rc = m.main(["--watchlist", str(watchlist), "--state", str(state),
                  "--store", str(store), "--out-dir", str(tmp_path / "out")])
@@ -840,3 +848,161 @@ def test_e2e_rt_bar_annotated_in_stdout_and_report(tmp_path, capsys):
     text = report.read_text(encoding="utf-8")
     assert "盘中临时K线（rt=1" in text        # 报告「数据口径」行
     assert "建议复核" in text
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# 票池硬清洗（北交所 / ST / 停牌 / 次新 <365 日 / 20 日均成交额 <3000 万）
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def _clean_rows(end: date | None = None, n: int = 130, day_step: int = 3,
+                vol: float = 5000.0, last_vol: float | None = None) -> list[dict]:
+    """构造温和上涨且跨度/流动性可控的日线序列，供硬清洗单测复用。"""
+    end = end or date.today()
+    rows = []
+    for i in range(n):
+        d = end - timedelta(days=(n - 1 - i) * day_step)
+        v = last_vol if (i == n - 1 and last_vol is not None) else vol
+        rows.append(_bar(d, 100.0 + i * 0.2, vol=v))
+    return _fill_pct(rows)
+
+
+def test_clean_filters_bj_st_paused_subnew_and_illiquid(tmp_path):
+    """默认硬清洗同时拦下北交所、ST、停牌、次新(<365日)、低成交额(<3000万)，仅放行合规标的。"""
+    today = date.today()
+    wl = tmp_path / "watchlist.yaml"
+    wl.write_text(
+        "- ts_code: 600001.SH\n  name: 正常标的\n"
+        "- ts_code: 920045.BJ\n  name: 北交所标的\n"
+        "- ts_code: 600002.SH\n  name: '*ST测试'\n"
+        "- ts_code: 600003.SH\n  name: 停牌零量\n"
+        "- ts_code: 600004.SH\n  name: 停牌滞后\n"
+        "- ts_code: 600005.SH\n  name: 次新标的\n"
+        "- ts_code: 600006.SH\n  name: 低流动标的\n",
+        encoding="utf-8",
+    )
+    store = tmp_path / "store"
+    _write_store(store, {
+        "600001.SH": _clean_rows(end=today, day_step=3, vol=5000.0),
+        "920045.BJ": _clean_rows(end=today, day_step=3, vol=5000.0),
+        "600002.SH": _clean_rows(end=today, day_step=3, vol=5000.0),
+        "600003.SH": _clean_rows(end=today, day_step=3, vol=5000.0, last_vol=0.0),
+        "600004.SH": _clean_rows(end=today - timedelta(days=2), day_step=3, vol=5000.0),
+        "600005.SH": _clean_rows(end=today, day_step=1, vol=5000.0),   # 跨度 129 自然日 < 365
+        "600006.SH": _clean_rows(end=today, day_step=3, vol=1000.0),   # 均成交额 ≈ 1250万 < 3000万
+    })
+    state = tmp_path / "state.json"
+    rc = m.main([
+        "--watchlist", str(wl), "--state", str(state),
+        "--store", str(store), "--out-dir", str(tmp_path / "out"),
+    ])
+    assert rc == 0
+    st = json.loads(state.read_text(encoding="utf-8"))
+    assert st["target"] == ["600001.SH"]
+
+    report = next((tmp_path / "out").glob("plan_*.md")).read_text(encoding="utf-8")
+    assert "北交所标的（默认剔除）" in report
+    assert "ST/*ST 标的（默认剔除）" in report
+    assert "停牌或最新交易日无成交" in report
+    assert "不足次新门槛 365 日" in report
+    assert "低于 3000 万" in report
+
+    # CLI 开关可显式关闭清洗门槛（验证可覆盖性）
+    state2 = tmp_path / "state2.json"
+    rc2 = m.main([
+        "--watchlist", str(wl), "--state", str(state2),
+        "--store", str(store), "--out-dir", str(tmp_path / "out2"),
+        "--exclude-bj", "false", "--exclude-st", "false", "--exclude-paused", "false",
+        "--min-list-days", "0", "--min-avg-amount", "0",
+    ])
+    assert rc2 == 0
+    st2 = json.loads(state2.read_text(encoding="utf-8"))
+    assert len(st2["target"]) == 7
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# 21 日组合波动率目标（目标 18%，只降不加杠杆）
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def test_vol_target_scales_down_on_high_vol_and_toggle_off(tmp_path):
+    """高波动组合（日频 ±3% 交替，年化≈47%）→ 敞口按 18%/σ 连续缩放；关闭后恢复 100%。"""
+    today = date.today()
+    codes = ["V1.SH", "V2.SH"]
+    wl = _write_watchlist(tmp_path, codes)
+    # 前 109 根平稳 100，后 21 根在 103 / 100 之间剧烈拉锯（年化波动远超 18%，且仍在 MA120 上方）
+    rows = []
+    for i in range(109):
+        rows.append(_bar(today - timedelta(days=(129 - i) * 3), 100.0, vol=5000.0))
+    for j in range(21):
+        c = 104.0 if j % 2 == 0 else 101.0
+        rows.append(_bar(today - timedelta(days=(20 - j) * 3), c, vol=5000.0))
+    rows = _fill_pct(rows)
+    store = tmp_path / "store"
+    _write_store(store, {c: rows for c in codes})
+
+    state = tmp_path / "state.json"
+    rc = m.main([
+        "--watchlist", str(wl), "--state", str(state),
+        "--store", str(store), "--out-dir", str(tmp_path / "out"),
+    ])
+    assert rc == 0
+    st = json.loads(state.read_text(encoding="utf-8"))
+    assert st["vol_target_enabled"] is True
+    assert st["realized_vol"] is not None and st["realized_vol"] > 0.30
+    assert 0.1 < st["vol_scale"] < 0.7
+    # 实际单票权重 = (1/16) * vol_scale
+    expected_w = (1.0 / 16.0) * st["vol_scale"]
+    assert st["positions"][0]["weight"] == pytest.approx(expected_w, rel=1e-2)
+
+    # 关闭波动率目标 → vol_scale 恢复 1.0，单票权重回到基准 6.25%
+    state_off = tmp_path / "state_off.json"
+    rc2 = m.main([
+        "--watchlist", str(wl), "--state", str(state_off),
+        "--store", str(store), "--out-dir", str(tmp_path / "out_off"),
+        "--use-vol-target", "false",
+    ])
+    assert rc2 == 0
+    st_off = json.loads(state_off.read_text(encoding="utf-8"))
+    assert st_off["vol_target_enabled"] is False
+    assert st_off["vol_scale"] == pytest.approx(1.0)
+    assert st_off["positions"][0]["weight"] == pytest.approx(1.0 / 16.0)
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# 周频防误调提醒 + --dry-run 只读快照
+# ─────────────────────────────────────────────────────────────────────────
+
+
+def test_weekly_guard_warning_and_dry_run(tmp_path, capsys):
+    """距上次调仓不足 5 自然日时打印周频提醒；传 --dry-run 时不回写 state.json。"""
+    today = date.today()
+    codes = ["W1.SH", "W2.SH"]
+    wl = _write_watchlist(tmp_path, codes)
+    store = tmp_path / "store"
+    _write_store(store, {c: _clean_rows(end=today) for c in codes})
+
+    state = tmp_path / "state.json"
+    orig_state = {
+        "as_of": (today - timedelta(days=2)).isoformat(),
+        "cash_pct": 0.9375,
+        "signal": "signal",
+        "regime": "up",
+        "target": ["W1.SH"],
+        "positions": [{"ts_code": "W1.SH", "weight": 0.0625}],
+    }
+    state.write_text(json.dumps(orig_state), encoding="utf-8")
+
+    rc = m.main([
+        "--watchlist", str(wl), "--state", str(state),
+        "--store", str(store), "--out-dir", str(tmp_path / "out"),
+        "--dry-run",
+    ])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "周频提醒" in out
+    assert "不足 5 日" in out
+    assert "未回写持仓状态" in out
+    # state.json 必须保持原样未被改写
+    assert json.loads(state.read_text(encoding="utf-8")) == orig_state
+
