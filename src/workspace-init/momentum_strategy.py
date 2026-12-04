@@ -59,9 +59,10 @@
      可改 False 切「全部退现金」），无老仓则空仓退出（100% 现金）。
 
 波动率目标仓位管理（对齐聚宽 v2.11/v2.15，Barroso & Santa-Clara 2015）：
-  - 默认开启（--use-vol-target true，目标年化波动 18%、窗口 21 个交易日，上限 1.0 只降不加杠杆）。
+  - 默认开启（--use-vol-target true，纯股票腿目标年化波动 25%、窗口 21 个交易日，上限 1.0
+    只降不加杠杆；纯股票腿 25% 折算到 70%/30% 红利哑铃总组合约等价聚宽回测口径 18%）。
   - 基于本地行情库计算组合近 21 日等权日收益的年化实现波动率 σ（优先用当前老仓，无老仓时
-    回退用本期目标组合），股票腿敞口缩放系数 vol_scale = min(1.0, 0.18 / σ)。
+    回退用本期目标组合），股票腿敞口缩放系数 vol_scale = min(1.0, 0.25 / σ)。
   - 实际单票权重 = (1 / max_positions) × vol_scale，其余仓位留存现金/货币基金；
     若外层采用 70%/30% 哑铃结构，本系数作用于 70% 股票腿本身。
 
@@ -198,7 +199,7 @@ class StrategyParams:
     min_avg_amount: float = 3e7    # 流动性门槛：近 20 日均估算成交额下限（元，默认 3000 万；0=关闭）
     # ── 波动率目标仓位（对齐聚宽 v2.11/v2.15 SKILL_VOL_TARGET_DEF） ──────
     use_vol_target: bool = True    # 21 日实现波动率目标刹车（False 关闭）
-    vol_target: float = 0.18       # 目标年化波动率（默认 18%，设 0 等效关闭）
+    vol_target: float = 0.25       # 纯股票腿目标年化波动（默认 25%，≈70/30总仓18%；0 关闭）
     vol_win: int = 21              # 实现波动估计窗口（交易日，默认 21≈1 个月）
     vol_cap: float = 1.0           # 敞口缩放上限（1.0=只降不加杠杆）
     # ── 周频防误调提醒 ───────────────────────────────────────────────────
@@ -1156,8 +1157,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="票池清洗：近 20 日均估算成交额下限（元，默认 3e7=3000万，0 关闭）")
     ap.add_argument("--use-vol-target", choices=["true", "false"], default="true",
                     help="波动率目标仓位刹车（对齐聚宽 v2.11/v2.15，默认 true）")
-    ap.add_argument("--vol-target", type=float, default=0.18,
-                    help="目标年化波动率（默认 0.18=18%%；设为 0 等效关闭）")
+    ap.add_argument("--vol-target", type=float, default=0.25,
+                    help="纯股票腿目标年化波动率（默认 0.25=25%%，约等价 70/30 哑铃总组合 18%%；"
+                         "设为 0 等效关闭）")
     ap.add_argument("--vol-win", type=int, default=21,
                     help="实现波动率估计窗口（交易日，默认 21）")
     ap.add_argument("--min-rebalance-days", type=int, default=5,
