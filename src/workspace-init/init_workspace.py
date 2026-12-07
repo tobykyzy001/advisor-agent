@@ -38,6 +38,7 @@ README_MD = """\
 | 中期动量轮动（momentum-rotation） | `output/momentum/` | 动量组合信号报告、持仓状态 |
 | ETF 动量轮动（etf-rotation） | `output/etf-rotation/` | ETF 池清单 pool.yaml、轮动信号报告、持仓状态 |
 | 商品期货多空信号（futures-signal） | `output/futures-signal/` | 期货主力+远月合约缓存、三周期多空信号报告、状态追踪 `state.json` |
+| 宏观风格与攻防档位（macro-regime） | `output/macro-regime/` | 宏观风格、流动性与估值四维诊断报告、三档哑铃配比建议与状态 `state.json` |
 | 景气板块选股（prosperity-picking） | `output/prosperity/` | 景气板块跟踪状态 `state.yaml`（在跟板块+剔除历史）与筛选/复核/选股报告 |
 | 共享行情库 | `output/quotes-store/` | 每标的一份 `<ts_code>.csv` 日线库（`fetch_quotes.py` 刷库写回；W底/动量只读共用） |
 | B站视频总结（bili-video-summary） | `output/videos/` | 视频转录产物：文字稿 / 元数据 / 音频 / whisper 模型缓存 |
@@ -209,6 +210,7 @@ DIRS = [
     "output/momentum",
     "output/etf-rotation",
     "output/futures-signal",
+    "output/macro-regime",
     "output/prosperity",
     "output/quotes-store",
     "knowledge",

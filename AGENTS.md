@@ -44,7 +44,7 @@ docs/                       # 研究结论与回测文档
 output/                     # 全部运行时产物（gitignored，不提交）
 ```
 
-`output/` 的主要归属：`reports` 研报、`sectors` 景气快照、`skill-state` 更新状态、`portfolio` 持仓、`videos` 视频转录、`copy-trade` 抄作业、`watchlist` 观察仓、`quotes-store` 共享行情、`w-bottom`/`momentum`/`etf-rotation`/`futures-signal` 各策略报告与状态、`prosperity` 景气跟踪、`research` 研报阅读、`futures-contracts`/`futures-index` 期货缓存、`sentiment` 情绪研究。特殊写入口见下文。
+`output/` 的主要归属：`reports` 研报、`sectors` 景气快照、`skill-state` 更新状态、`portfolio` 持仓、`videos` 视频转录、`copy-trade` 抄作业、`watchlist` 观察仓、`quotes-store` 共享行情、`w-bottom`/`momentum`/`etf-rotation`/`futures-signal` 各策略报告与状态、`macro-regime` 宏观风格诊断与状态、`prosperity` 景气跟踪、`research` 研报阅读、`futures-contracts`/`futures-index` 期货缓存、`sentiment` 情绪研究。特殊写入口见下文。
 
 ## 配置约定
 
@@ -96,6 +96,7 @@ output/                     # 全部运行时产物（gitignored，不提交）
 | `watchlist-manager` | `output/watchlist/` 唯一写入口：`list/add/set/rm/check`。支持搜索、`--where` 筛选和任意 `--param` 透传；add 自动规范代码、幂等并保留首加日期，set 供其他工具写英文参数（如 `PS`、`BS`、`MR`）。 |
 | `workspace-init` | `init_workspace.py` 幂等生成工作区目录与模板；`setup_runtime.py` 建持久 `.venv`、安装第三方依赖。后者**只装依赖、不装 Python**：缺解释器时 `python_missing`/退出码 2，提示用户安装 CPython 3.11+；权限拒绝时退出码 3，只能用会话提权重跑原命令，禁止 `--target`、monkeypatch、换路径等绕过；半成品 `.venv` 下次自动补装。 |
 | `feishen-trading-logic` | 非脚本型决策框架，按「市场环境 → 板块阶段 → 个股角色 → 量价触发 → 交易周期 → 成本仓位 → 条件动作」分析。面板预置规则卡到 `scripts/feishen-trading-logic/`，不调用 skill；证据优先取 `fetch_quotes.py --snapshot`，不足时只给候选观察。默认不写观察仓，留痕只能委托 watchlist-manager set。 |
+| `macro-regime` | 宏观风格、流动性与估值分析仪表盘（自包含纯标准库真源 `macro_regime.py`）。整合全球风险与流动性（美债曲线/外盘波动趋势/DXY）、国内流动性与信用（SHIBOR/LPR/M1-M2/社融/PMI/PPI）、A股 5 年估值分位与真实 ERP（叠加东财中债 10Y）及跨资产风险偏好，输出四维透明打分与三档哑铃配比建议（进攻/均衡/防御），产物写 `output/macro-regime/`（`report_*.md` + `state.json`）。只负责大类攻防档位，不选行业与个股；无 `TUSHARE_TOKEN` 退出码 2，非核心源异常优雅降级并如实列缺口。 |
 
 ### 策略技能
 

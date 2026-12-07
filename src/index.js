@@ -53,6 +53,10 @@ const ETF_ROTATION_PATH = fileURLToPath(new URL('./workspace-init/etf_rotation_s
 // 纯标准库、零 quantify 依赖，直连 tushare 增量刷库并计算四维三周期多空信号（趋势+期限结构Carry+仓单+波动率仓位）。
 export const FUTURES_SIGNAL_ENDPOINT = '/plugins/advisor-agent/assets/workspace-init/futures_signal.py'
 const FUTURES_SIGNAL_PATH = fileURLToPath(new URL('./workspace-init/futures_signal.py', import.meta.url))
+// 宏观风格、流动性与估值分析自包含脚本的静态分发端点（与 futures-signal 同模式）：
+// 纯标准库、零 quantify 依赖，输出四维透明打分与三档哑铃攻防配比建议。
+export const MACRO_REGIME_ENDPOINT = '/plugins/advisor-agent/assets/workspace-init/macro_regime.py'
+const MACRO_REGIME_PATH = fileURLToPath(new URL('./workspace-init/macro_regime.py', import.meta.url))
 // ETF 目录（etf-map.yaml）的静态分发端点：方法与运行分离——常驻层+行业主题菜单，
 // pool-build 时按 output/prosperity/state.yaml 在跟景气板块从目录映射生成当期池
 // output/etf-rotation/pool.yaml（见 etf-rotation 技能），目录本身可由 agent 在池复核时补录。
@@ -143,6 +147,7 @@ const PROVISION_ASSETS = new Map([
   ['scripts/momentum_strategy.py', MOMENTUM_PATH],
   ['scripts/etf_rotation_strategy.py', ETF_ROTATION_PATH],
   ['scripts/futures_signal.py', FUTURES_SIGNAL_PATH],
+  ['scripts/macro_regime.py', MACRO_REGIME_PATH],
   // ETF 目录是用户可补录的运行时资产，缺失才初始化，不能随每次投递覆盖。
   ['output/etf-rotation/etf-map.yaml', ETF_MAP_PATH],
   ['scripts/transcribe_video.py', TRANSCRIBE_PATH],
@@ -164,7 +169,7 @@ try {
 }
 
 // 默认启用的技能固定来自 lib/client.js 内联注册表 ADVISOR_SKILLS 的 id 集合；若丢失，用最小兜底。
-export const DEFAULT_ENABLED_SKILLS = ['stock-valuation', 'report-reading', 'copy-trade', 'workspace-init', 'w-bottom-screener', 'momentum-rotation', 'etf-rotation', 'futures-signal', 'bili-video-summary', 'feishen-trading-logic', 'prosperity-picking']
+export const DEFAULT_ENABLED_SKILLS = ['stock-valuation', 'report-reading', 'copy-trade', 'workspace-init', 'w-bottom-screener', 'momentum-rotation', 'etf-rotation', 'futures-signal', 'macro-regime', 'bili-video-summary', 'feishen-trading-logic', 'prosperity-picking']
 
 const defaults = Object.freeze({
   enabled: true,
@@ -481,6 +486,14 @@ function mount(ctx, config = {}) {
           handler: makeAssetHandler(FUTURES_SIGNAL_PATH, 'workspace-init/futures_signal.py'),
         }),
         'advisor-agent: futures-signal asset endpoint',
+      )
+      httpCtx.effect(
+        () => httpCtx.webServer.register({
+          kind: 'exact',
+          path: MACRO_REGIME_ENDPOINT,
+          handler: makeAssetHandler(MACRO_REGIME_PATH, 'workspace-init/macro_regime.py'),
+        }),
+        'advisor-agent: macro-regime asset endpoint',
       )
       httpCtx.effect(
         () => httpCtx.webServer.register({
