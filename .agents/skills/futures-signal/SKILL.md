@@ -16,7 +16,7 @@ description: 商品期货近/中/远期多空信号与混合投研技能。当�
 
 ## 核心方法论（2010–2026 实证依据）
 
-详细回测见 `docs/futures_signals_single.md`、`docs/futures_signals_combo.md` 与 `docs/futures_carry_factor.md`（20 品种、2010-01 ~ 2026-11-06、3bps/边、单品种 15% 目标波动率、严格零前视）：
+详细回测见 `docs/futures_signals_single.md`、`docs/futures_signals_combo.md`、`docs/futures_carry_factor.md` 与 `docs/futures_universe_expansion.md`。前三者为 20 品种、2010-01 ~ 2026-11-06、3bps/边、单品种 15% 目标波动率、严格零前视；扩展品种池报告另覆盖 2018–2026 与 2023–2026 动态入池样本：
 
 | 维度 | 时间跨度 | 客观量化信号（权重） | 实证依据 | 辅助观测（不直接反向开仓） |
 |---|---|---|---|---|
@@ -45,6 +45,14 @@ description: 商品期货近/中/远期多空信号与混合投研技能。当�
 | **周期错配·警惕左侧** | 远期与中期方向相反 | 勿盲目左侧重仓扛单，等中期或期限结构拐头 |
 | **中性震荡观望** | `|综合分| < 0.20` | 暂观望，把精力留给强共振品种 |
 
+## 品种池与短历史门禁
+
+- `--universe` 四档预设：默认 `standard`（预注册扩展主力池 38 品种）、`core20`（经典回测基准）、`emerging`（16 个新兴品种）、`all_active`（59 个全市场活跃商品）。显式 `--codes` 始终覆盖 `--universe`。
+- `standard` 覆盖七大板块：黑色 6 / 有色 5 / 新能源 4 / 贵金属 4 / 能化 11 / 农产品 7 / 航运 1。**阶段二保留预注册 38 品种，不根据单品种回测事后删减。**34/32 品种仅是研究报告中的事后敏感性观察，不是默认池。
+- `--min-bars` 默认 60：60–252 根新品照常计算 Donchian/KAMA 与当日有效 Carry，Goulding/Baltas 从展示和仓位权重中剔除后重归一；远期显式标 `新上市`，绝不伪装成中性或三期共振。不足 60 根自然跳过并进入缺口栏。
+- 当日原始 Carry 缺失时不得沿用旧 EMA 作为有效交易信号；Carry 权重当天剔零并重归一。PT/PD 等短史价格分位仅基于上市以来，EC/LC/PS/PT/PD 等高波动品种必须严格波动率缩放，禁止等手数重仓。
+- 扩池实证（动态 60 根入池、3bps/边、换月双腿计费）：`standard/core2_rp` 全区间夏普 1.216（core20 1.190），2023 年后 0.979（core20 0.600）；**阶段一 all_active58 实测**降至 0.877/0.491，不能无条件追求品种越多越好。正式 emerging16=实测15+LI、all_active59=实测58+AD，新增后均未回填回测，仅作前向观察。详见 `docs/futures_universe_expansion.md`。
+
 ## 两段式混合工作流
 
 ### 第一段：客观量化引擎（必跑，脚本全自动）
@@ -52,14 +60,15 @@ description: 商品期货近/中/远期多空信号与混合投研技能。当�
 > 脚本 `futures_signal.py` 自包含纯标准库（零 `quantify` 依赖），随插件包 `src/workspace-init/` 分发，面板场景由投研工具预置到工作区 `scripts/futures_signal.py`。
 
 ```bash
-# 全市场默认 20 品种（增量刷库 + 计算 + 落盘报告 + 更新状态）
+# 默认 standard 38 品种（增量刷库 + 计算 + 落盘报告 + 更新状态）
 python scripts/futures_signal.py
 
-# 只读快照（平时查看，不覆盖 state.json）
-python scripts/futures_signal.py --dry-run
+# 四档品种池与只读快照（平时查看，不覆盖 state.json）
+python scripts/futures_signal.py --universe core20 --dry-run
+python scripts/futures_signal.py --universe emerging --dry-run
 
-# 指定品种（支持简写自动补后缀，如 RB,CU,AU,MA,P,SC）
-python scripts/futures_signal.py --codes RB,CU,AU --dry-run
+# 指定品种覆盖 --universe（支持 LC,SI,PS,AO,EC,SH,PT,PD,LH,SN 等简写）
+python scripts/futures_signal.py --codes LC,SI,EC --dry-run
 
 # 仅诊断本地缓存 / 仅刷库 / 离线读库
 python scripts/futures_signal.py --plan
@@ -69,7 +78,7 @@ python scripts/futures_signal.py --no-fetch
 
 - **数据硬约束**：
   - 严格采用 `fut_mapping` + 单合约 `fut_daily` 真实换月复权（换月日取新主力自身日涨跌），绕开郑商所历史 `pre_close == close` 缺陷；禁止用主力连续直接算收益或指标。
-  - Carry 只用当日已挂牌且未进交割月（`d_month > trade_date[:6]`）、`oi >= 100` 的合约，优先主力为近月、其后最大持仓活跃合约为远月，严格零前视。
+  - Carry 只用当日已挂牌且未进交割月（`d_month > trade_date[:6]`）、`oi >= 100` 的合约，优先主力为近月、其后最大持仓活跃合约为远月，严格零前视；当日原始 Carry 缺失即标记缺口，不以陈旧 EMA 继续加权。
   - 仓单日报（`fut_wsr`）自动附带，失败则优雅降级标缺口。
   - 无 `TUSHARE_TOKEN` 退出码 2，须如实转告用户配置（`--token` / 环境变量 / `.env`），**绝不编造行情或 Carry**；缓存缺失或超 10 自然日未更新默认 fail-closed。
 - **汇报约束**：
@@ -93,16 +102,17 @@ python scripts/futures_signal.py --no-fetch
 
 ## 提交边界
 
-- **提交**：本技能 `SKILL.md` + 脚本真源 `src/workspace-init/futures_signal.py` + 研究报告 `docs/futures_carry_factor.md`。
+- **提交**：本技能 `SKILL.md` + 脚本真源 `src/workspace-init/futures_signal.py` + 研究报告 `docs/futures_carry_factor.md`、`docs/futures_universe_expansion.md`。
 - **不提交**：`output/futures-signal/`（含 `cache/`、`state.json`、`report_*.md`，已 gitignore）。
 
 ## 参数速查（脚本默认值，CLI 可覆盖）
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
-| `--codes` | 默认 20 主力品种 | 逗号分隔，支持简写（如 `RB,CU,AU`）或完整代码 |
+| `--universe` | `standard` | `standard`(38) / `core20`(20) / `emerging`(16) / `all_active`(59) |
+| `--codes` | 空，按 `--universe` | 逗号分隔，支持新兴品种简写；填写后覆盖 `--universe` |
 | `--full-days` | 1500 | 首次全量刷库自然日数（≈4 年，满足 252 日指标 + 3 年分位） |
-| `--min-bars` | 260 | 最低有效交易日根数 |
+| `--min-bars` | 60 | 最低有效交易日根数；短史自动剔除长周期权重并标 `新上市` |
 | `--max-stale-days` | 10 | 缓存过期门禁自然天数 |
 | `--vol-target` / `--vol-cap` | 0.15 / 2.0 | 单品种年化波动率目标 15%、杠杆上限 2x |
 | `--profile` | `core2_rp` | 仓位权重档位：`core2_rp`(35/65等风险) / `core2_eq`(50/50) / `core3`(三腿) / `full`(四维) |

@@ -5,6 +5,7 @@ import datetime as dt
 import json
 import math
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -162,6 +163,38 @@ def test_build_series_roll_adjustment_and_carry_zero_lookahead():
         assert math.isclose(a["ret"], b["ret"], rel_tol=1e-9)
 
 
+def test_dominant_contract_must_pass_carry_active_filter():
+    """主力自身进入交割月或低 OI 时，也必须退回其它合格活跃合约。"""
+    mapping = {"20260304": "TA2603.ZCE"}
+    meta = {
+        code: {"ts_code": code, "d_month": month, "delist_date": month + "15"}
+        for code, month in [
+            ("TA2603.ZCE", "202603"), ("TA2605.ZCE", "202605"), ("TA2609.ZCE", "202609")
+        ]
+    }
+    daily = {
+        # 主力同时违反 d_month 与 OI 两项门禁，不得成为 Carry 配对端。
+        "TA2603": {"20260304": {"close": 7700.0, "oi": 50.0}},
+        "TA2605": {"20260304": {"close": 7000.0, "oi": 200000.0}},
+        "TA2609": {"20260304": {"close": 6500.0, "oi": 300000.0}},
+    }
+    daily = {f"{key}.ZCE": value for key, value in daily.items()}
+    bars = fs.build_series_with_carry(mapping, daily, meta)
+    assert len(bars) == 1
+    assert bars[0]["carry_near"] == "TA2605.ZCE"
+    assert bars[0]["carry_far"] == "TA2609.ZCE"
+    assert bars[0]["carry_ann"] is not None
+
+
+def test_state_config_change_requires_position_reconcile():
+    prev = {"params": {"universe_signature": "standard:RB.SHF", "profile": "core2_rp"}}
+    assert fs.state_config_changed(None, "standard:RB.SHF", "core2_rp") is False
+    assert fs.state_config_changed(prev, "standard:RB.SHF", "core2_rp") is False
+    assert fs.state_config_changed(prev, "standard:RB.SHF", "core2_eq") is True
+    assert fs.state_config_changed(prev, "core20:RB.SHF", "core2_rp") is True
+    assert fs.state_config_changed({"items": []}, "standard:RB.SHF", "core2_rp") is True
+
+
 def test_evaluate_three_horizons_buckets_and_alerts():
     """验证三期共振强多、强空、回调窗、背离标记、Carry缺失降级与换月预警。"""
     # 1) 强多 + 高正向 Carry + 临近交割
@@ -265,6 +298,20 @@ def test_cli_offline_fail_closed_dry_run_and_state_diff(tmp_path: Path, monkeypa
     assert any("方向 多→空" in line for line in changes)
 
 
+def test_cli_discloses_removed_codes_when_universe_changes(tmp_path: Path, capsys):
+    cache_dir = tmp_path / "cache"
+    out_dir = tmp_path / "out"
+    fs.save_cache(str(cache_dir), "RB.SHF", _make_series(300, 0.002, 0.12))
+    fs.save_cache(str(cache_dir), "CU.SHF", _make_series(300, 0.002, 0.12))
+    base = ["--no-fetch", "--cache-dir", str(cache_dir), "--out-dir", str(out_dir)]
+    assert fs.main(["--codes", "RB,CU", *base]) == 0
+    assert fs.main(["--codes", "RB", "--dry-run", *base]) == 0
+    output = capsys.readouterr().out
+    assert "配置变更提醒" in output
+    assert "旧池退出品种（需人工平仓核查）：CU.SHF" in output
+    assert "首建 1" in output
+
+
 def test_profiles_decoupling_and_rebalance_buffer():
     """验证四档 --profile 解耦三周期展示与仓位得分，以及 20% 换手缓冲带逻辑。"""
     # 构造「KAMA 偏多(+1) 但 Carry 深度负(-1)」的序列：不同 profile 应显著拉开 composite，
@@ -312,3 +359,145 @@ def test_profiles_decoupling_and_rebalance_buffer():
     assert by_code["SC.INE"]["rebalance_action"] == "换月移仓"
     assert math.isclose(by_code["SC.INE"]["exec_weight_pct"], 10.25)
     assert counts == {"rebalance": 2, "roll": 1, "hold": 1, "init": 0}
+
+
+def test_universe_presets_and_codes_priority():
+    """四档池数量、无重复、七大板块分布及 codes 覆盖优先级均应固定。"""
+    expected_sizes = {"standard": 38, "core20": 20, "emerging": 16, "all_active": 59}
+    assert set(fs.UNIVERSE_PRESETS) == set(expected_sizes)
+    for name, (_, codes) in fs.UNIVERSE_PRESETS.items():
+        assert len(codes) == expected_sizes[name]
+        assert len(codes) == len(set(codes))
+    assert fs.DEFAULT_UNIVERSE_NAME == "standard"
+    assert fs.DEFAULT_UNIVERSE == fs.UNIVERSE_PRESETS["standard"][1]
+    sector_counts = Counter(fs.meta_of(c)[1] for c in fs.DEFAULT_UNIVERSE)
+    assert sector_counts == {
+        "黑色": 6, "有色": 5, "新能源": 4, "贵金属": 4,
+        "能化": 11, "农产品": 7, "航运": 1,
+    }
+    expected_standard = [
+        "RB.SHF", "I.DCE", "JM.DCE", "HC.SHF", "CU.SHF", "AL.SHF", "ZN.SHF", "NI.SHF",
+        "TA.ZCE", "MA.ZCE", "PP.DCE", "SC.INE", "FG.ZCE", "M.DCE", "Y.DCE", "P.DCE",
+        "SR.ZCE", "CF.ZCE", "AU.SHF", "AG.SHF", "SM.ZCE", "SF.ZCE", "SN.SHF",
+        "LC.GFE", "SI.GFE", "PS.GFE", "AO.SHF", "PT.GFE", "PD.GFE", "SH.ZCE",
+        "SA.ZCE", "EB.DCE", "RU.SHF", "PG.DCE", "UR.ZCE", "LH.DCE", "C.DCE", "EC.INE",
+    ]
+    expected_emerging = [
+        "LC.GFE", "SI.GFE", "PS.GFE", "AO.SHF", "LI.GFE", "PT.GFE", "PD.GFE", "EC.INE",
+        "SH.ZCE", "BR.SHF", "PX.ZCE", "PR.ZCE", "BZ.DCE", "PL.ZCE", "AD.SHF", "LH.DCE",
+    ]
+    assert fs.UNIVERSE_PRESETS["standard"][1] == expected_standard
+    assert fs.UNIVERSE_PRESETS["emerging"][1] == expected_emerging
+    assert "LI.GFE" in fs.UNIVERSE_PRESETS["emerging"][1]
+    assert "AD.SHF" in fs.UNIVERSE_PRESETS["all_active"][1]
+
+    key, _, codes = fs.resolve_universe("", "core20")
+    assert key == "core20" and len(codes) == 20
+    key, _, codes = fs.resolve_universe("RB,lc，RB", "emerging")
+    assert key == "codes"
+    assert codes == ["RB.SHF", "LC.GFE"]
+
+
+def test_emerging_symbol_normalization_and_metadata():
+    expected = {
+        "LC": ("LC.GFE", "碳酸锂", "新能源"),
+        "SI": ("SI.GFE", "工业硅", "新能源"),
+        "PS": ("PS.GFE", "多晶硅", "新能源"),
+        "AO": ("AO.SHF", "氧化铝", "新能源"),
+        "LI": ("LI.GFE", "氢氧化锂", "新能源"),
+        "PT": ("PT.GFE", "铂", "贵金属"),
+        "PD": ("PD.GFE", "钯", "贵金属"),
+        "EC": ("EC.INE", "集运指数(欧线)", "航运"),
+        "SH": ("SH.ZCE", "烧碱", "能化"),
+        "BR": ("BR.SHF", "丁二烯橡胶", "能化"),
+        "BZ": ("BZ.DCE", "纯苯", "能化"),
+        "PL": ("PL.ZCE", "丙烯", "能化"),
+        "PR": ("PR.ZCE", "瓶片", "能化"),
+        "AD": ("AD.SHF", "铸造铝合金", "新能源"),
+        "LH": ("LH.DCE", "生猪", "农产品"),
+        "SN": ("SN.SHF", "沪锡", "有色"),
+    }
+    for symbol, (code, name, sector) in expected.items():
+        assert fs.normalize_code(symbol) == code
+        assert fs.meta_of(code) == (name, sector)
+    assert fs.normalize_code("LC.GFEX") == "LC.GFE"
+
+
+def test_short_history_graceful_degradation_profiles():
+    for bars in (120, 249):
+        ser = _make_series(bars, daily_ret=0.002, carry_ann=0.12)
+        rp = fs.evaluate_instrument("PT.GFE", ser, profile="core2_rp")
+        assert rp["short_history"] is True
+        assert rp["long_available"] is False
+        assert rp["goulding"] is None and rp["baltas"] is None
+        assert rp["long_score"] is None and rp["long_dir"] == "新上市"
+        assert rp["mid_divergence"] is False
+        assert rp["bucket"] == "新上市·短中偏多"
+        assert not rp["bucket"].startswith("三期共振")
+        assert math.isclose(rp["mid_score"], rp["carry_sig"])
+        assert "上市以来短史" in rp["pos_zone"]
+        expected_rp = 0.35 * rp["kama_dual"] + 0.65 * rp["carry_sig"]
+        assert math.isclose(rp["composite"], expected_rp)
+
+        core3 = fs.evaluate_instrument("PT.GFE", ser, profile="core3")
+        expected_3 = 0.5 * core3["kama_dual"] + 0.5 * core3["carry_sig"]
+        assert math.isclose(core3["composite"], expected_3)
+        full = fs.evaluate_instrument("PT.GFE", ser, profile="full")
+        expected_full = (
+            0.15 * full["donchian"] + 0.20 * full["kama_dual"] + 0.25 * full["carry_sig"]
+        ) / 0.60
+        assert math.isclose(full["composite"], expected_full)
+
+    full_history = fs.evaluate_instrument("AU.SHF", _make_series(320, 0.002, 0.12))
+    assert full_history["short_history"] is False
+    assert full_history["long_dir"] != "新上市"
+    expected = 0.35 * full_history["kama_dual"] + 0.65 * full_history["carry_sig"]
+    assert math.isclose(full_history["composite"], expected)
+    down = fs.evaluate_instrument("PD.GFE", _make_series(120, -0.002, -0.12))
+    assert down["bucket"] == "新上市·短中偏空"
+
+
+def test_stale_carry_ema_is_not_used_on_missing_day():
+    ser = _make_series(320, daily_ret=0.002, carry_ann=0.12)
+    ser[-1]["carry_ann"] = None
+    result = fs.evaluate_instrument("LC.GFE", ser, profile="core2_rp")
+    # 前 319 根曾形成有效 EMA，当天原始 Carry 缺失仍必须退出加权。
+    assert fs.calc_ema_nullable([s["carry_ann"] for s in ser])[-1] is not None
+    assert result["carry_missing"] is True
+    assert result["carry_label"] == "缺口"
+    assert result["carry_ema20_pct"] is None
+    assert result["carry_sig"] == 0.0
+    assert math.isclose(result["composite"], result["kama_dual"])
+
+
+def test_cli_skips_under_60_bars_and_discloses_gap(tmp_path: Path, capsys):
+    cache_dir = tmp_path / "cache"
+    out_dir = tmp_path / "out"
+    fs.save_cache(str(cache_dir), "PT.GFE", _make_series(120, 0.002, 0.12))
+    fs.save_cache(str(cache_dir), "LI.GFE", _make_series(7, 0.002, 0.12))
+    json_out = tmp_path / "result.json"
+    rc = fs.main([
+        "--universe", "standard", "--codes", "PT,LI", "--no-fetch", "--dry-run",
+        "--cache-dir", str(cache_dir), "--out-dir", str(out_dir), "--json", str(json_out),
+    ])
+    assert rc == 0
+    data = json.loads(json_out.read_text(encoding="utf-8"))
+    assert [x["code"] for x in data["items"]] == ["PT.GFE"]
+    assert data["items"][0]["short_history"] is True
+    report = next(out_dir.glob("report_*.md")).read_text(encoding="utf-8")
+    assert "数据缺口与跳过品种" in report
+    assert "LI.GFE" in report and "历史根数不足（7 < 60）" in report
+    assert "codes · 自定义品种(2)" in report
+    assert "LI.GFE" in capsys.readouterr().out
+
+
+def test_plan_distinguishes_normal_and_short_history(tmp_path: Path, capsys):
+    cache_dir = tmp_path / "cache"
+    fs.save_cache(str(cache_dir), "RB.SHF", _make_series(300, 0.002, 0.12))
+    fs.save_cache(str(cache_dir), "PT.GFE", _make_series(120, 0.002, 0.12))
+    assert fs.main(["--codes", "RB,PT", "--plan", "--cache-dir", str(cache_dir)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    rb_line = next(line for line in lines if line.startswith("RB.SHF"))
+    pt_line = next(line for line in lines if line.startswith("PT.GFE"))
+    assert rb_line.endswith("正常")
+    assert pt_line.endswith("正常(短史)")

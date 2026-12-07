@@ -26,8 +26,10 @@
 - 退出码：0=成功；2=token 缺失或数据门禁 fail-closed；3=网络/接口持续失败。
 
 **用法**
-  # 1) 一键增量刷库 + 出全市场 20 品种三周期多空信号报告（默认）
+  # 1) 一键增量刷库 + 出预注册 standard 38 品种三周期多空信号报告（默认）
   python futures_signal.py
+  # 也可选择 core20 / emerging / all_active；显式 --codes 优先
+  python futures_signal.py --universe emerging
   # 2) 只看快照不改 state.json（周中随手查看）
   python futures_signal.py --dry-run
   # 3) 只看指定品种（支持简写如 RB,CU,AU,TA 或完整代码 RB.SHF）
@@ -55,34 +57,75 @@ from pathlib import Path
 # 品种池与交易所元数据
 # --------------------------------------------------------------------------- #
 
-#: 默认 20 品种池：代码 -> (中文名, 板块)
+#: 预注册 standard 38 品种：代码 -> (中文名, 七大板块)
 UNIVERSE_META: dict[str, tuple[str, str]] = {
-    # 黑色
+    # 原 core20
     "RB.SHF": ("螺纹钢", "黑色"),
     "I.DCE": ("铁矿石", "黑色"),
     "JM.DCE": ("焦煤", "黑色"),
     "HC.SHF": ("热卷", "黑色"),
-    # 有色
     "CU.SHF": ("沪铜", "有色"),
     "AL.SHF": ("沪铝", "有色"),
     "ZN.SHF": ("沪锌", "有色"),
     "NI.SHF": ("沪镍", "有色"),
-    # 能化
     "TA.ZCE": ("PTA", "能化"),
     "MA.ZCE": ("甲醇", "能化"),
     "PP.DCE": ("聚丙烯", "能化"),
     "SC.INE": ("原油", "能化"),
     "FG.ZCE": ("玻璃", "能化"),
-    # 农产品
     "M.DCE": ("豆粕", "农产品"),
     "Y.DCE": ("豆油", "农产品"),
     "P.DCE": ("棕榈油", "农产品"),
     "SR.ZCE": ("白糖", "农产品"),
     "CF.ZCE": ("棉花", "农产品"),
-    # 贵金属
     "AU.SHF": ("沪金", "贵金属"),
     "AG.SHF": ("沪银", "贵金属"),
+    # 黑色合金、有色与新能源
+    "SM.ZCE": ("锰硅", "黑色"),
+    "SF.ZCE": ("硅铁", "黑色"),
+    "SN.SHF": ("沪锡", "有色"),
+    "LC.GFE": ("碳酸锂", "新能源"),
+    "SI.GFE": ("工业硅", "新能源"),
+    "PS.GFE": ("多晶硅", "新能源"),
+    "AO.SHF": ("氧化铝", "新能源"),
+    # 广期所贵金属
+    "PT.GFE": ("铂", "贵金属"),
+    "PD.GFE": ("钯", "贵金属"),
+    # 独立能化子链
+    "SH.ZCE": ("烧碱", "能化"),
+    "SA.ZCE": ("纯碱", "能化"),
+    "EB.DCE": ("苯乙烯", "能化"),
+    "RU.SHF": ("橡胶", "能化"),
+    "PG.DCE": ("液化石油气", "能化"),
+    "UR.ZCE": ("尿素", "能化"),
+    # 农产品与航运
+    "LH.DCE": ("生猪", "农产品"),
+    "C.DCE": ("玉米", "农产品"),
+    "EC.INE": ("集运指数(欧线)", "航运"),
 }
+
+CORE20 = [
+    "RB.SHF", "I.DCE", "JM.DCE", "HC.SHF", "CU.SHF", "AL.SHF", "ZN.SHF", "NI.SHF",
+    "TA.ZCE", "MA.ZCE", "PP.DCE", "SC.INE", "FG.ZCE", "M.DCE", "Y.DCE", "P.DCE",
+    "SR.ZCE", "CF.ZCE", "AU.SHF", "AG.SHF",
+]
+EMERGING = [
+    "LC.GFE", "SI.GFE", "PS.GFE", "AO.SHF", "LI.GFE", "PT.GFE", "PD.GFE", "EC.INE",
+    "SH.ZCE", "BR.SHF", "PX.ZCE", "PR.ZCE", "BZ.DCE", "PL.ZCE", "AD.SHF", "LH.DCE",
+]
+ALL_ACTIVE_EXTRA = [
+    "EG.DCE", "L.DCE", "OI.ZCE", "FU.SHF", "V.DCE", "BU.SHF", "BZ.DCE", "PL.ZCE",
+    "BR.SHF", "PX.ZCE", "PR.ZCE", "SP.SHF", "RM.ZCE", "A.DCE", "AP.ZCE", "JD.DCE",
+    "PK.ZCE", "SS.SHF", "J.DCE", "PB.SHF", "AD.SHF",
+]
+UNIVERSE_PRESETS: dict[str, tuple[str, list[str]]] = {
+    "standard": ("扩展主力池", list(UNIVERSE_META)),
+    "core20": ("经典回测池", CORE20),
+    "emerging": ("新兴品种专扫", EMERGING),
+    "all_active": ("全市场活跃池", list(UNIVERSE_META) + ALL_ACTIVE_EXTRA),
+}
+DEFAULT_UNIVERSE_NAME = "standard"
+DEFAULT_UNIVERSE = UNIVERSE_PRESETS[DEFAULT_UNIVERSE_NAME][1]
 
 #: 扩展常用简写映射（供 --codes 自定义品种自动补后缀）
 EXTRA_SYMBOL_MAP: dict[str, tuple[str, str, str]] = {
@@ -92,9 +135,9 @@ EXTRA_SYMBOL_MAP: dict[str, tuple[str, str, str]] = {
     "SM": ("SM.ZCE", "锰硅", "黑色"),
     "PB": ("PB.SHF", "沪铅", "有色"),
     "SN": ("SN.SHF", "沪锡", "有色"),
-    "AO": ("AO.SHF", "氧化铝", "有色"),
-    "LC": ("LC.GFE", "碳酸锂", "有色"),
-    "SI": ("SI.GFE", "工业硅", "有色"),
+    "AO": ("AO.SHF", "氧化铝", "新能源"),
+    "LC": ("LC.GFE", "碳酸锂", "新能源"),
+    "SI": ("SI.GFE", "工业硅", "新能源"),
     "FU": ("FU.SHF", "燃油", "能化"),
     "BU": ("BU.SHF", "沥青", "能化"),
     "RU": ("RU.SHF", "橡胶", "能化"),
@@ -117,6 +160,26 @@ EXTRA_SYMBOL_MAP: dict[str, tuple[str, str, str]] = {
     "RM": ("RM.ZCE", "菜粕", "农产品"),
     "AP": ("AP.ZCE", "苹果", "农产品"),
     "PK": ("PK.ZCE", "花生", "农产品"),
+    "PS": ("PS.GFE", "多晶硅", "新能源"),
+    "PT": ("PT.GFE", "铂", "贵金属"),
+    "PD": ("PD.GFE", "钯", "贵金属"),
+    "LI": ("LI.GFE", "氢氧化锂", "新能源"),
+    "AD": ("AD.SHF", "铸造铝合金", "新能源"),
+    "EC": ("EC.INE", "集运指数(欧线)", "航运"),
+    "SH": ("SH.ZCE", "烧碱", "能化"),
+    "BR": ("BR.SHF", "丁二烯橡胶", "能化"),
+    "BZ": ("BZ.DCE", "纯苯", "能化"),
+    "PL": ("PL.ZCE", "丙烯", "能化"),
+    "PR": ("PR.ZCE", "瓶片", "能化"),
+    "LG": ("LG.DCE", "原木", "农产品"),
+    "PF": ("PF.ZCE", "短纤", "能化"),
+    "CJ": ("CJ.ZCE", "红枣", "农产品"),
+    "NR": ("NR.INE", "20号胶", "能化"),
+    "LU": ("LU.INE", "低硫燃料油", "能化"),
+    "BC": ("BC.INE", "国际铜", "有色"),
+    "OP": ("OP.SHF", "胶版印刷纸", "能化"),
+    "CY": ("CY.ZCE", "棉纱", "农产品"),
+    "SO": ("SO.ZCE", "葵花籽油", "农产品"),
     "IF": ("IF.CFX", "沪深300股指", "金融"),
     "IC": ("IC.CFX", "中证500股指", "金融"),
     "IM": ("IM.CFX", "中证1000股指", "金融"),
@@ -124,8 +187,6 @@ EXTRA_SYMBOL_MAP: dict[str, tuple[str, str, str]] = {
     "T": ("T.CFX", "10年国债", "金融"),
     "TL": ("TL.CFX", "30年国债", "金融"),
 }
-
-DEFAULT_UNIVERSE: list[str] = list(UNIVERSE_META.keys())
 
 SUFFIX_EXCHANGE: dict[str, tuple[str, str]] = {
     ".SHF": ("SHFE", "SHF"),
@@ -149,6 +210,8 @@ HORIZON_WEIGHTS = {
     "carry": 0.25,
     "baltas": 0.20,
 }
+LONG_HISTORY_BARS = 253
+HIGH_VOLATILITY_PCT = 35.0
 
 #: 实盘仓位引擎档位注册表：profile -> (中文说明, 子信号权重)
 PROFILES: dict[str, tuple[str, dict[str, float]]] = {
@@ -176,6 +239,18 @@ DEFAULT_WEIGHTS = PROFILES[DEFAULT_PROFILE][1]
 DEFAULT_OUT_DIR = os.path.join("output", "futures-signal")
 DEFAULT_CACHE_DIR = os.path.join(DEFAULT_OUT_DIR, "cache")
 DEFAULT_STATE_FILE = os.path.join(DEFAULT_OUT_DIR, "state.json")
+
+
+def resolve_universe(codes_raw: str, universe_name: str) -> tuple[str, str, list[str]]:
+    """解析 CLI 品种范围；显式 --codes 永远优先于 --universe。"""
+    if codes_raw.strip():
+        codes = [normalize_code(c) for c in codes_raw.replace("，", ",").split(",") if c.strip()]
+        codes = list(dict.fromkeys(c for c in codes if c))
+        return "codes", "自定义品种", codes
+    if universe_name not in UNIVERSE_PRESETS:
+        raise ValueError(f"未知品种池 {universe_name}")
+    label, codes = UNIVERSE_PRESETS[universe_name]
+    return universe_name, label, list(codes)
 
 
 def normalize_code(raw: str) -> str:
@@ -513,7 +588,8 @@ def build_series_with_carry(
 
         near_item = None
         far_item = None
-        dom_row = next((x for x in day_list if x[0] == contract), None)
+        # 主力端同样必须通过交割月和 OI 门禁，违规时退回活跃合约配对。
+        dom_row = next((x for x in active if x[0] == contract), None)
 
         if dom_row is not None and dom_dm is not None:
             later = [x for x in active if x[1] > dom_dm]
@@ -595,7 +671,7 @@ def refresh_universe(
     cache_dir: str,
     token: str,
     full_days: int = 1500,
-    min_bars: int = 260,
+    min_bars: int = 60,
     end_date: str | None = None,
 ) -> dict:
     """对品种池增量刷新（缺库或不足 min_bars 时全量取近 full_days 自然日）。"""
@@ -829,10 +905,18 @@ def classify_bucket(
     long_dir: str,
     short_score: float,
     mid_score: float,
-    long_score: float,
+    long_score: float | None,
     composite: float,
 ) -> tuple[str, str]:
     """将三周期方向与综合分映射为共振分桶与简短动作建议。"""
+    if long_dir == "新上市":
+        if short_dir == "多" and mid_dir == "多":
+            return "新上市·短中偏多", "远期历史不足；仅按近期趋势与有效 Carry 轻仓跟踪"
+        if short_dir == "空" and mid_dir == "空":
+            return "新上市·短中偏空", "远期历史不足；仅按近期趋势与有效 Carry 轻仓跟踪"
+        return "新上市·震荡观察", "远期历史不足，不伪造三期共振；等待更多历史或短中周期共振"
+    if long_score is None:
+        raise ValueError("非新上市品种缺少远期分数")
     if long_dir == "多" and mid_dir == "多" and short_dir == "多" and composite >= 0.40:
         return "三期共振强多", "顺势主多，忌短期过热追高"
     if long_dir == "空" and mid_dir == "空" and short_dir == "空" and composite <= -0.40:
@@ -878,25 +962,43 @@ def evaluate_instrument(
 
     don = float(don_seq[-1])
     kd = float(kama_seq[-1])
-    gould = float(gould_seq[-1])
-    baltas = float(baltas_seq[-1])
+    long_available = len(series) >= LONG_HISTORY_BARS
+    short_history = not long_available
+    gould = float(gould_seq[-1]) if long_available else None
+    baltas = float(baltas_seq[-1]) if long_available else None
     c_ema = carry_ema_seq[-1]
-    carry_sig = max(-1.0, min(1.0, c_ema / carry_scale)) if c_ema is not None else 0.0
+    # 当日原始 Carry 缺失时不得让旧 EMA 继续伪装成有效信号。
+    carry_missing = carries[-1] is None or c_ema is None
+    carry_sig = (
+        max(-1.0, min(1.0, c_ema / carry_scale))
+        if not carry_missing and c_ema is not None else 0.0
+    )
 
-    # 1) 三周期投研视角（固定口径，始终完整展示近/中/远）
+    # 1) 三周期投研视角：短史剔除长周期腿后重归一，而非把缺口当成数值中性。
     hw = dict(HORIZON_WEIGHTS)
-    carry_missing = c_ema is None
     if carry_missing:
         hw["carry"] = 0.0
-    short_score = (hw["donchian"] * don + hw["kama_dual"] * kd) / (hw["donchian"] + hw["kama_dual"])
+    if short_history:
+        hw["goulding"] = 0.0
+        hw["baltas"] = 0.0
+    short_score = (
+        hw["donchian"] * don + hw["kama_dual"] * kd
+    ) / (hw["donchian"] + hw["kama_dual"])
     mid_denom = hw["goulding"] + hw["carry"]
-    mid_score = (hw["goulding"] * gould + hw["carry"] * carry_sig) / mid_denom if mid_denom > 0 else 0.0
+    gould_value = gould if gould is not None else 0.0
+    mid_score = (
+        (hw["goulding"] * gould_value + hw["carry"] * carry_sig) / mid_denom
+        if mid_denom > 0 else 0.0
+    )
     long_score = baltas
 
     # 2) 仓位权重引擎（按 --profile 决定综合得分与目标波动率仓位）
     pw = dict(PROFILES[profile][1])
     if carry_missing:
         pw["carry"] = 0.0
+    if short_history:
+        pw["goulding"] = 0.0
+        pw["baltas"] = 0.0
     pw_sum = sum(pw.values())
     if pw_sum <= 1e-12:
         # 极端兜底：退回 KAMA 双线
@@ -905,20 +1007,20 @@ def evaluate_instrument(
     composite = (
         pw["donchian"] * don
         + pw["kama_dual"] * kd
-        + pw["goulding"] * gould
+        + pw["goulding"] * gould_value
         + pw["carry"] * carry_sig
-        + pw["baltas"] * baltas
+        + pw["baltas"] * (baltas if baltas is not None else 0.0)
     ) / pw_sum
 
     short_dir = dir_label(short_score, 0.25)
     mid_dir = dir_label(mid_score, 0.20)
-    long_dir = dir_label(long_score, 0.20)
+    long_dir = dir_label(long_score, 0.20) if long_score is not None else "新上市"
     bucket, advice = classify_bucket(
         short_dir, mid_dir, long_dir, short_score, mid_score, long_score, composite
     )
 
     # 期限结构标签与趋势一致性
-    if c_ema is None:
+    if carry_missing:
         carry_label = "缺口"
     elif c_ema >= 0.03:
         carry_label = "现货升水(Back)"
@@ -927,8 +1029,9 @@ def evaluate_instrument(
     else:
         carry_label = "近远平水"
 
-    mid_divergence = (
-        (gould >= 0.5 and carry_sig <= -0.3) or (gould <= -0.5 and carry_sig >= 0.3)
+    mid_divergence = bool(
+        not short_history and not carry_missing and gould is not None
+        and ((gould >= 0.5 and carry_sig <= -0.3) or (gould <= -0.5 and carry_sig >= 0.3))
     )
 
     # 波动率与仓位缩放（单品种名义杠杆，后续在组合层除以有效品种数得到组合权重）
@@ -963,9 +1066,14 @@ def evaluate_instrument(
         pos_zone = "高位(防拥挤追高)"
     else:
         pos_zone = "中枢"
+    if short_history:
+        pos_zone += "(上市以来短史)"
 
     valid_carries = [v for v in carries[-756:] if v is not None]
-    carry_pct = percentile_rank(valid_carries, c_ema) if (c_ema is not None and valid_carries) else None
+    carry_pct = (
+        percentile_rank(valid_carries, c_ema)
+        if not carry_missing and c_ema is not None and valid_carries else None
+    )
 
     # 换月预警
     last_bar = series[-1]
@@ -990,6 +1098,9 @@ def evaluate_instrument(
         "sector": sector,
         "as_of": as_of,
         "bars": len(series),
+        "long_available": long_available,
+        "short_history": short_history,
+        "price_pct_basis": "近3年" if long_available else "上市以来短史",
         "contract": last_bar["contract"],
         "delist_date": delist,
         "days_to_delist": days_to_delist,
@@ -1006,7 +1117,7 @@ def evaluate_instrument(
         "kama_dual": kd,
         "goulding": gould,
         "carry_raw_pct": (last_bar["carry_ann"] * 100.0) if last_bar.get("carry_ann") is not None else None,
-        "carry_ema20_pct": (c_ema * 100.0) if c_ema is not None else None,
+        "carry_ema20_pct": (c_ema * 100.0) if not carry_missing and c_ema is not None else None,
         "carry_sig": carry_sig,
         "carry_label": carry_label,
         "carry_near": last_bar.get("carry_near"),
@@ -1061,6 +1172,19 @@ def save_state(path: str, payload: dict) -> None:
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(payload, fh, ensure_ascii=False, indent=2)
     os.replace(tmp, p)
+
+
+def state_config_changed(
+    prev_state: dict | None, universe_signature: str, profile: str
+) -> bool:
+    """品种范围或 profile 改变时必须重置缓冲带，禁止沿用不兼容旧仓位。"""
+    if not prev_state:
+        return False
+    prev_params = prev_state.get("params") or {}
+    return (
+        prev_params.get("universe_signature") != universe_signature
+        or prev_params.get("profile") != profile
+    )
 
 
 def apply_rebalance_buffer(
@@ -1191,6 +1315,10 @@ def build_markdown_report(
     pullback_long = [x for x in ranked if x["bucket"] == "顺大逆小·多头回调窗"]
     rebound_short = [x for x in ranked if x["bucket"] == "顺大逆小·空头反弹窗"]
     mismatch = [x for x in ranked if x["bucket"] == "周期错配·警惕左侧"]
+    short_items = [x for x in ranked if x["short_history"]]
+    high_vol_items = [
+        x for x in ranked if x["vol20_pct"] is not None and x["vol20_pct"] >= HIGH_VOLATILITY_PCT
+    ]
 
     # 板块汇总
     sec_map: dict[str, list[dict]] = {}
@@ -1218,6 +1346,7 @@ def build_markdown_report(
     # --- 1) 终端摘要（精简、可直接呈现给用户） ---
     s_lines: list[str] = []
     s_lines.append(f"=== 商品期货三周期多空信号（数据截至 {latest_as_of}｜生成 {now_str}）===")
+    s_lines.append(f"品种池：{params.get('universe_display', '未标注')}")
     s_lines.append(
         f"仓位引擎：{profile_key}（{profile_label}）｜换手缓冲带：{buf_pct*100:.0f}%"
         + (
@@ -1286,6 +1415,19 @@ def build_markdown_report(
         for x in roll_items:
             s_lines.append(f"  - {x['name']}({x['contract']})：{x['roll_alert']}")
 
+    if short_items:
+        s_lines.append(
+            "\n【新上市短史】"
+            + "、".join(f"{x['name']}({x['code']} {x['bars']}根)" for x in short_items)
+            + "；远期不伪造趋势，长周期权重已剔除并重归一。"
+        )
+    if high_vol_items:
+        s_lines.append(
+            "\n【高波动风控】"
+            + "、".join(f"{x['name']}({x['vol20_pct']:.1f}%)" for x in high_vol_items)
+            + "；高波动品种须严格执行波动率缩放，忌等手数重仓。"
+        )
+
     # 变动
     s_lines.append(f"\n【较上期变化】（上期：{prev_as_of or '无'}）")
     for ch in changes[:12]:
@@ -1306,6 +1448,7 @@ def build_markdown_report(
     m.append("> 仅供研究参考，不构成投资建议。所有信号严格按前收盘无前视口径计算；"
              "量化分位仅作赔率/过热提示，远期产能与产业基本面需结合人工或 Agent 专项核查。\n")
     m.append(f"- **生成时间**：{now_str}")
+    m.append(f"- **品种池**：{params.get('universe_display', '未标注')}")
     m.append(f"- **数据截止交易日**：{latest_as_of}（仓单日报：{wsr_date or '未获取/降级'}）")
     m.append(f"- **覆盖品种**：{len(items)} 个（缺口/跳过 {len(skipped)} 个）")
     m.append(
@@ -1360,10 +1503,13 @@ def build_markdown_report(
     m.append("|---|---|---|---:|:---:|:---:|:---:|---:|---|---:|---:|---:|---|---:|---:|---|---|")
     for x in ranked:
         div_mark = "*" if x["mid_divergence"] else ""
+        long_text = (
+            "新上市" if x["short_history"] else f"{x['long_dir']}({x['long_score']:+.2f})"
+        )
         m.append(
             f"| {x['name']}({x['code']}) | {x['sector']} | {x['contract']} | {x['raw_close']:.1f} "
             f"| {x['short_dir']}({x['short_score']:+.2f}) | {x['mid_dir']}{div_mark}({x['mid_score']:+.2f}) "
-            f"| {x['long_dir']}({x['long_score']:+.2f}) | {_fmt(x['carry_ema20_pct'], '{:+.1f}%')} "
+            f"| {long_text} | {_fmt(x['carry_ema20_pct'], '{:+.1f}%')} "
             f"| {x['carry_label']} | **{x['composite']:+.2f}** | {x.get('target_weight_pct', x['weight_pct']):+.1f}% "
             f"| {x['weight_pct']:+.1f}% | {x.get('rebalance_action', '首建')} "
             f"| {_fmt(x['price_pct'], '{:.0f}%')}({x['pos_zone']}) | {_fmt(x['vol20_pct'], '{:.1f}%')} "
@@ -1393,7 +1539,8 @@ def build_markdown_report(
         )
         m.append(
             f"| {x['name']}({x['code'].split('.')[0]}) | {x['donchian']:+.0f} | {x['kama_dual']:+.0f} "
-            f"| {x['goulding']:+.1f} | {x['carry_sig']:+.2f} | {x['baltas']:+.2f} | {pair} "
+            f"| {_fmt(x['goulding'], '{:+.1f}')} | {x['carry_sig']:+.2f} "
+            f"| {_fmt(x['baltas'], '{:+.2f}')} | {pair} "
             f"| {_fmt(x['carry_raw_pct'], '{:+.1f}%')} | {_fmt(x['ret20_pct'], '{:+.1f}%')} "
             f"| {oi_txt} | {wsr_txt} | {x['roll_alert'] or '正常'} |"
         )
@@ -1409,7 +1556,25 @@ def build_markdown_report(
             m.append(f"- `{c}`：{why}")
         m.append("")
 
-    m.append("## 七、下一步（混合型基本面复核提示）\n")
+    m.append("## 七、短史与高波动风控\n")
+    if short_items:
+        m.append(
+            "- **新上市**："
+            + "、".join(f"{x['name']}({x['bars']}根)" for x in short_items)
+            + "。远期标 `新上市`，Goulding/Baltas 不参与加权；价格分位仅基于上市以来短史。"
+        )
+    else:
+        m.append("- 无 253 根以下的短史品种。")
+    if high_vol_items:
+        m.append(
+            "- **高波动**："
+            + "、".join(f"{x['name']}({x['vol20_pct']:.1f}%)" for x in high_vol_items)
+            + "。**高波动品种须严格执行波动率缩放，忌等手数重仓。**"
+        )
+    else:
+        m.append("- 无 20 日年化波动率达到 35% 的品种。\n")
+
+    m.append("## 八、下一步（混合型基本面复核提示）\n")
     m.append("上述结论为纯客观量化三周期信号（趋势 + 期限结构 Carry + 波动率仓位）。"
              "对于拟实盘跟踪的「三期共振强多 / 强空」品种，建议进一步核查："
              "① **远期**：产能投放周期与行业现金成本位置；"
@@ -1438,7 +1603,12 @@ def do_plan(universe: list[str], cache_dir: str) -> int:
         gap = (today - last_d).days if last_d else 999
         c_ok = sum(1 for b in ser if b.get("carry_ann") is not None)
         cov = c_ok / len(ser) * 100.0
-        status = "正常" if (len(ser) >= 260 and gap <= 10 and cov >= 50) else "需刷新"
+        if len(ser) >= 260 and gap <= 10 and cov >= 50:
+            status = "正常"
+        elif 60 <= len(ser) < 260 and gap <= 10:
+            status = "正常(短史)"
+        else:
+            status = "需刷新"
         print(
             f"{code:<10s} {cn:<8s} {len(ser):>6d} {ser[0]['trade_date']:<10s} "
             f"{ser[-1]['trade_date']:<10s} {gap:>5d}天 {cov:>8.1f}% {status}"
@@ -1450,13 +1620,23 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="商品期货近/中/远期多空信号引擎（趋势 + 期限结构 Carry + 波动率仓位）"
     )
-    ap.add_argument("--codes", default="", help="指定品种代码（逗号分隔，支持简写如 RB,CU,AU；空为默认 20 品种）")
+    ap.add_argument(
+        "--universe",
+        default=DEFAULT_UNIVERSE_NAME,
+        choices=list(UNIVERSE_PRESETS.keys()),
+        help="品种池档位：standard(默认38) / core20 / emerging(16) / all_active(59)",
+    )
+    ap.add_argument(
+        "--codes",
+        default="",
+        help="指定品种代码（逗号分隔，支持 LC,SI,PS,EC 等简写；填写则覆盖 --universe）",
+    )
     ap.add_argument("--cache-dir", default=DEFAULT_CACHE_DIR, help="本地行情+Carry 缓存目录")
     ap.add_argument("--out-dir", default=DEFAULT_OUT_DIR, help="报告与状态输出目录")
     ap.add_argument("--state", default="", help="状态文件路径（默认 <out-dir>/state.json）")
     ap.add_argument("--token", default=None, help="Tushare Pro token（覆盖环境变量/.env）")
     ap.add_argument("--full-days", type=int, default=1500, help="首次全量刷库回看自然日数（默认 1500≈4年）")
-    ap.add_argument("--min-bars", type=int, default=260, help="计算所需最少交易日根数（默认 260）")
+    ap.add_argument("--min-bars", type=int, default=60, help="计算所需最少交易日根数（默认 60，短史自动降级）")
     ap.add_argument("--max-stale-days", type=int, default=10, help="缓存过期门禁自然天数（默认 10）")
     ap.add_argument("--vol-target", type=float, default=0.15, help="单品种年化波动率目标（默认 0.15）")
     ap.add_argument("--vol-cap", type=float, default=2.0, help="单品种杠杆上限（默认 2.0）")
@@ -1483,12 +1663,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", default="", help="将完整结构化结果写入指定 JSON 文件")
     args = ap.parse_args(argv)
 
-    universe = (
-        [normalize_code(c) for c in args.codes.replace("，", ",").split(",") if c.strip()]
-        if args.codes
-        else list(DEFAULT_UNIVERSE)
-    )
-    universe = list(dict.fromkeys(c for c in universe if c))
+    universe_key, universe_label, universe = resolve_universe(args.codes, args.universe)
+    universe_display = f"{universe_key} · {universe_label}({len(universe)})"
     if not universe:
         print("品种列表为空，请检查 --codes 参数。", file=sys.stderr)
         return 2
@@ -1585,10 +1761,20 @@ def main(argv: list[str] | None = None) -> int:
     # 第 4 步：施加换手缓冲带 + 对比历史状态 + 写报告
     prev_state = load_state(state_file)
     prev_as_of = prev_state.get("as_of") if prev_state else None
+    universe_signature = f"{universe_key}:" + ",".join(sorted(universe))
+    config_changed = state_config_changed(prev_state, universe_signature, args.profile)
     buffer_counts = apply_rebalance_buffer(
-        items, prev_state, buffer_pct=args.rebalance_buffer, vol_target=args.vol_target
+        items, None if config_changed else prev_state,
+        buffer_pct=args.rebalance_buffer, vol_target=args.vol_target
     )
     changes = diff_states(prev_state, items)
+    if config_changed:
+        changes.insert(0, "品种范围/profile 已变化，缓冲带已重置；请将本轮目标权重与旧仓逐项对账。")
+        prev_codes = {x.get("code") for x in (prev_state.get("items") or [])}
+        removed_codes = sorted(c for c in prev_codes if c and c not in set(universe))
+        if removed_codes:
+            changes.insert(1, "- 旧池退出品种（需人工平仓核查）：" + ", ".join(removed_codes))
+        changes.insert(0, "【配置变更提醒】")
 
     params = {
         "profile": args.profile,
@@ -1598,6 +1784,10 @@ def main(argv: list[str] | None = None) -> int:
         "vol_cap": args.vol_cap,
         "carry_span": args.carry_span,
         "carry_scale": args.carry_scale,
+        "universe": universe_key,
+        "universe_signature": universe_signature,
+        "universe_display": universe_display,
+        "min_bars": args.min_bars,
         "dry_run": args.dry_run,
     }
     summary, report_md = build_markdown_report(
