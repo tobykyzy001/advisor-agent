@@ -127,6 +127,17 @@ UNIVERSE_PRESETS: dict[str, tuple[str, list[str]]] = {
 DEFAULT_UNIVERSE_NAME = "standard"
 DEFAULT_UNIVERSE = UNIVERSE_PRESETS[DEFAULT_UNIVERSE_NAME][1]
 
+#: 受节假日淡旺季、养殖周期或跨作物年度断层主导的非耐储/跨作农副品种（默认禁用 Carry 入仓）
+SEASONAL_NO_CARRY_CODES: frozenset[str] = frozenset({
+    "LH.DCE",  # 生猪
+    "C.DCE",   # 玉米
+    "JD.DCE",  # 鸡蛋
+    "AP.ZCE",  # 苹果
+    "PK.ZCE",  # 花生
+    "A.DCE",   # 豆一
+    "RM.ZCE",  # 菜粕
+})
+
 #: 扩展常用简写映射（供 --codes 自定义品种自动补后缀）
 EXTRA_SYMBOL_MAP: dict[str, tuple[str, str, str]] = {
     "J": ("J.DCE", "焦炭", "黑色"),
@@ -891,6 +902,147 @@ def percentile_rank(values: list[float], current: float) -> float | None:
     return le / len(values) * 100.0
 
 
+def calc_portfolio_vol_multiplier(
+    loaded: dict[str, list[dict]],
+    items: list[dict] | None = None,
+    portfolio_vol_target: float = 0.10,
+    portfolio_vol_win: int = 60,
+    portfolio_vol_cap: float = 4.0,
+    vol_target: float = 0.15,
+    vol_cap: float = 2.0,
+    carry_span: int = 20,
+    carry_scale: float = 0.10,
+    profile: str = DEFAULT_PROFILE,
+    seasonal_carry_filter: bool = True,
+    min_bars: int = 60,
+) -> tuple[float, float | None, int]:
+    """用前收盘可见的未缩放基础组合轨迹，计算当前组合二次波控乘数。
+
+    全部子信号与 EMA 先在单品种全量缓存上计算，随后才截取尾部全局交易日；
+    历史日收益使用前一全局交易日的信号、20 日波动率与 1/N 基础权重，避免前视。
+    缺 bar 的既有持仓保持冻结权重，并计入当日有效品种数。
+    """
+    if portfolio_vol_target <= 0 or portfolio_vol_win <= 0 or not loaded:
+        return 1.0, None, 0
+    ordered_codes = [x["code"] for x in items] if items is not None else list(loaded)
+    codes = [
+        code for code in dict.fromkeys(ordered_codes)
+        if code in loaded and len(loaded[code]) >= min_bars
+    ]
+    if not codes:
+        return 1.0, None, 0
+
+    all_dates = sorted({
+        str(bar["trade_date"])
+        for code in codes for bar in loaded[code]
+        if bar.get("trade_date")
+    })
+    dates = all_dates[-(portfolio_vol_win + 5):]
+    if len(dates) < 2:
+        return 1.0, None, 0
+
+    prepared: dict[str, dict] = {}
+    for code in codes:
+        series = loaded[code]
+        prices = [float(s["price_adj"]) for s in series]
+        highs = [float(s.get("high_adj") or s["price_adj"]) for s in series]
+        lows = [float(s.get("low_adj") or s["price_adj"]) for s in series]
+        rets = [float(s["ret"]) for s in series]
+        carries = [s.get("carry_ann") for s in series]
+        don_seq = calc_donchian_signal(prices, highs, lows, entry=20, exit_n=10)
+        kama_seq = calc_kama_dual_signal(prices, fast_p=10, slow_p=40)
+        gould_seq = calc_goulding_state(rets, slow=252, fast=42)
+        baltas_seq = calc_baltas_trend(rets, lookback=252)
+        carry_ema_seq = calc_ema_nullable(carries, span=carry_span)
+        seasonal_excluded = bool(seasonal_carry_filter and code in SEASONAL_NO_CARRY_CODES)
+        composites: list[float | None] = [None] * len(series)
+        vols: list[float | None] = [None] * len(series)
+        for i in range(len(series)):
+            if i + 1 < min_bars:
+                continue
+            c_ema = carry_ema_seq[i]
+            carry_missing = carries[i] is None or c_ema is None
+            carry_sig = (
+                max(-1.0, min(1.0, c_ema / carry_scale))
+                if not carry_missing and c_ema is not None else 0.0
+            )
+            long_available = i + 1 >= LONG_HISTORY_BARS
+            gould = float(gould_seq[i]) if long_available else 0.0
+            baltas = float(baltas_seq[i]) if long_available else 0.0
+            pw = dict(PROFILES[profile][1])
+            if carry_missing or seasonal_excluded:
+                pw["carry"] = 0.0
+            if not long_available:
+                pw["goulding"] = 0.0
+                pw["baltas"] = 0.0
+            pw_sum = sum(pw.values())
+            if pw_sum <= 1e-12:
+                pw = dict(PROFILES[profile][1])
+                pw.update({"donchian": 0.0, "kama_dual": 1.0, "goulding": 0.0,
+                           "carry": 0.0, "baltas": 0.0})
+                pw_sum = 1.0
+            composites[i] = (
+                pw["donchian"] * float(don_seq[i])
+                + pw["kama_dual"] * float(kama_seq[i])
+                + pw["goulding"] * gould
+                + pw["carry"] * carry_sig
+                + pw["baltas"] * baltas
+            ) / pw_sum
+            if i >= 19:
+                vol20 = statistics.pstdev(rets[i - 19:i + 1]) * math.sqrt(252.0)
+                if math.isfinite(vol20) and vol20 > 1e-8:
+                    vols[i] = vol20
+        prepared[code] = {
+            "index_by_date": {str(bar["trade_date"]): i for i, bar in enumerate(series)},
+            "rets": rets,
+            "composites": composites,
+            "vols": vols,
+        }
+
+    samples: list[float] = []
+    prev_weights: dict[str, float] = {}
+    for k in range(1, len(dates)):
+        prev_date, curr_date = dates[k - 1], dates[k]
+        candidates: dict[str, tuple[float, float]] = {}
+        for code in codes:
+            data = prepared[code]
+            i = data["index_by_date"].get(prev_date)
+            if i is None:
+                continue
+            comp, vol20 = data["composites"][i], data["vols"][i]
+            if comp is not None and vol20 is not None:
+                candidates[code] = (comp, vol20)
+        frozen = {
+            code: weight for code, weight in prev_weights.items()
+            if abs(weight) > 1e-12 and prev_date not in prepared[code]["index_by_date"]
+        }
+        n_active = len(candidates) + len(frozen)
+        weights: dict[str, float] = dict(frozen)
+        if n_active:
+            for code, (comp, vol20) in candidates.items():
+                raw_lev = comp * min(vol_target / vol20, vol_cap)
+                weights[code] = raw_lev / n_active
+
+        contributions: list[float] = []
+        for code, weight in weights.items():
+            data = prepared[code]
+            i = data["index_by_date"].get(curr_date)
+            if i is not None and abs(weight) > 1e-15:
+                contributions.append(weight * data["rets"][i])
+        if contributions:
+            samples.append(sum(contributions))
+        prev_weights = weights
+
+    if len(samples) < portfolio_vol_win:
+        return 1.0, None, len(samples)
+    recent = samples[-portfolio_vol_win:]
+    sigma_base = statistics.pstdev(recent) * math.sqrt(252.0)
+    if sigma_base <= 1e-6:
+        return 1.0, sigma_base, len(samples)
+    multiplier = min(portfolio_vol_cap, portfolio_vol_target / sigma_base)
+    return multiplier, sigma_base, len(samples)
+
+
 def dir_label(score: float, thr: float = 0.20) -> str:
     if score >= thr:
         return "多"
@@ -907,6 +1059,7 @@ def classify_bucket(
     mid_score: float,
     long_score: float | None,
     composite: float,
+    gould_score: float | None = None,
 ) -> tuple[str, str]:
     """将三周期方向与综合分映射为共振分桶与简短动作建议。"""
     if long_dir == "新上市":
@@ -922,13 +1075,27 @@ def classify_bucket(
     if long_dir == "空" and mid_dir == "空" and short_dir == "空" and composite <= -0.40:
         return "三期共振强空", "顺势主空，防低仓单逼空"
     if mid_score >= 0.20 and long_score >= 0.0 and short_dir != "多":
+        if composite <= -0.20:
+            return "多头回调·短空占优", "远中偏多但近期/期限结构偏空，当前执行轻仓短空"
         return "顺大逆小·多头回调窗", "远中偏多但近期休整，等企稳切入"
     if mid_score <= -0.20 and long_score <= 0.0 and short_dir != "空":
+        if composite >= 0.20:
+            return "空头反弹·短多占优", "远中偏空但近期突破转强，当前执行轻仓试多"
         return "顺大逆小·空头反弹窗", "远中偏空但近期反弹，等转弱切入"
     if abs(composite) < 0.20:
         return "中性震荡观望", "多空信号抵消，暂观望"
     if (long_dir == "多" and mid_dir == "空") or (long_dir == "空" and mid_dir == "多"):
         return "周期错配·警惕左侧", "远中方向冲突，勿盲目重仓扛单"
+    if (
+        composite >= 0.20 and short_dir == "空" and long_dir == "空"
+        and (gould_score is None or gould_score <= 0)
+    ):
+        return "趋势偏空·贴水对冲多", "趋势向下但现货深度升水保护，轻仓对冲勿追涨"
+    if (
+        composite <= -0.20 and short_dir == "多" and long_dir == "多"
+        and (gould_score is None or gould_score >= 0)
+    ):
+        return "趋势偏多·升水对冲空", "趋势向上但远月深度升水压制，轻仓对冲防逼空"
     if composite > 0:
         return "偏多（非全共振）", "多头占优但非三期一致，轻仓顺势"
     return "偏空（非全共振）", "空头占优但非三期一致，轻仓顺势"
@@ -943,6 +1110,7 @@ def evaluate_instrument(
     carry_scale: float = 0.10,
     wsr_info: dict | None = None,
     profile: str = DEFAULT_PROFILE,
+    seasonal_carry_filter: bool = True,
 ) -> dict:
     """对单个品种计算近/中/远期完整多空指标、档位综合仓位分与风控字段。"""
     if profile not in PROFILES:
@@ -973,10 +1141,12 @@ def evaluate_instrument(
         max(-1.0, min(1.0, c_ema / carry_scale))
         if not carry_missing and c_ema is not None else 0.0
     )
+    carry_seasonal_excluded = bool(seasonal_carry_filter and code in SEASONAL_NO_CARRY_CODES)
 
     # 1) 三周期投研视角：短史剔除长周期腿后重归一，而非把缺口当成数值中性。
+    # 生鲜/跨作农副品种仍完整展示 Carry，但不允许其参与中期合成或实际仓位。
     hw = dict(HORIZON_WEIGHTS)
-    if carry_missing:
+    if carry_missing or carry_seasonal_excluded:
         hw["carry"] = 0.0
     if short_history:
         hw["goulding"] = 0.0
@@ -994,7 +1164,7 @@ def evaluate_instrument(
 
     # 2) 仓位权重引擎（按 --profile 决定综合得分与目标波动率仓位）
     pw = dict(PROFILES[profile][1])
-    if carry_missing:
+    if carry_missing or carry_seasonal_excluded:
         pw["carry"] = 0.0
     if short_history:
         pw["goulding"] = 0.0
@@ -1016,7 +1186,7 @@ def evaluate_instrument(
     mid_dir = dir_label(mid_score, 0.20)
     long_dir = dir_label(long_score, 0.20) if long_score is not None else "新上市"
     bucket, advice = classify_bucket(
-        short_dir, mid_dir, long_dir, short_score, mid_score, long_score, composite
+        short_dir, mid_dir, long_dir, short_score, mid_score, long_score, composite, gould
     )
 
     # 期限结构标签与趋势一致性
@@ -1028,9 +1198,11 @@ def evaluate_instrument(
         carry_label = "期货升水(Contango)"
     else:
         carry_label = "近远平水"
+    if carry_seasonal_excluded and not carry_missing:
+        carry_label = f"{carry_label}(季节性禁入)"
 
     mid_divergence = bool(
-        not short_history and not carry_missing and gould is not None
+        not short_history and not carry_missing and not carry_seasonal_excluded and gould is not None
         and ((gould >= 0.5 and carry_sig <= -0.3) or (gould <= -0.5 and carry_sig >= 0.3))
     )
 
@@ -1126,6 +1298,7 @@ def evaluate_instrument(
         "carry_far_close": last_bar.get("carry_far_close"),
         "carry_dt_months": last_bar.get("carry_dt_months"),
         "carry_missing": carry_missing,
+        "carry_seasonal_excluded": carry_seasonal_excluded,
         "baltas": baltas,
         "short_score": short_score,
         "mid_score": mid_score,
@@ -1175,15 +1348,27 @@ def save_state(path: str, payload: dict) -> None:
 
 
 def state_config_changed(
-    prev_state: dict | None, universe_signature: str, profile: str
+    prev_state: dict | None,
+    universe_signature: str,
+    profile: str,
+    seasonal_carry_filter: bool = True,
+    portfolio_vol_target: float = 0.10,
 ) -> bool:
-    """品种范围或 profile 改变时必须重置缓冲带，禁止沿用不兼容旧仓位。"""
+    """品种范围、权重或波控配置改变时重置缓冲带，禁止沿用不兼容旧仓位。"""
     if not prev_state:
         return False
     prev_params = prev_state.get("params") or {}
     return (
         prev_params.get("universe_signature") != universe_signature
         or prev_params.get("profile") != profile
+        or bool(prev_params.get("seasonal_carry_filter", seasonal_carry_filter))
+        != seasonal_carry_filter
+        or not math.isclose(
+            float(prev_params.get("portfolio_vol_target", portfolio_vol_target)),
+            portfolio_vol_target,
+            rel_tol=0.0,
+            abs_tol=1e-12,
+        )
     )
 
 
@@ -1192,6 +1377,7 @@ def apply_rebalance_buffer(
     prev_state: dict | None,
     buffer_pct: float = 0.20,
     vol_target: float = 0.15,
+    port_vol_mult: float = 1.0,
 ) -> dict[str, int]:
     """对组合目标权重施加换手缓冲带（Carver 经典降换手规则）。
 
@@ -1201,11 +1387,12 @@ def apply_rebalance_buffer(
     """
     n_active = len(items)
     prev_map = {x["code"]: x for x in (prev_state.get("items") or [])} if prev_state else {}
-    min_ref_pct = (vol_target / n_active) * 100.0 if n_active else 0.0
+    min_ref_pct = (vol_target / n_active) * port_vol_mult * 100.0 if n_active else 0.0
     counts = {"rebalance": 0, "roll": 0, "hold": 0, "init": 0}
 
     for it in items:
-        tgt = (it["raw_lev"] / n_active) * 100.0 if n_active else 0.0
+        it["base_weight_pct"] = (it["raw_lev"] / n_active) * 100.0 if n_active else 0.0
+        tgt = (it["raw_lev"] / n_active) * port_vol_mult * 100.0 if n_active else 0.0
         it["target_weight_pct"] = tgt
         old = prev_map.get(it["code"])
         if not old:
@@ -1342,11 +1529,37 @@ def build_markdown_report(
     profile_label = PROFILES.get(profile_key, (profile_key, {}))[0]
     buf_pct = float(params.get("rebalance_buffer", 0.20))
     buf_counts = params.get("buffer_counts") or {}
+    port_target = float(params.get("portfolio_vol_target", 0.0))
+    port_win = int(params.get("portfolio_vol_win", 60))
+    port_mult = float(params.get("portfolio_vol_multiplier", 1.0))
+    port_base_vol = params.get("portfolio_base_vol")
+    port_samples = int(params.get("portfolio_vol_samples", 0))
+    if port_target <= 0:
+        port_status = "组合波控：已关闭（纯 1/N 等分基础权重）"
+        if params.get("portfolio_vol_auto_disabled"):
+            port_status += "；自定义有效品种 <5，默认防放大"
+    elif port_base_vol is None:
+        port_status = (
+            f"组合波控：目标 {port_target:.1%} / {port_win}日基础样本不足"
+            f"（{port_samples}/{port_win}），二次缩放降级 1.00x"
+        )
+    else:
+        port_status = (
+            f"组合波控：目标 {port_target:.1%} / {port_win}日基础波动 "
+            f"{port_base_vol:.2%} → 二次缩放 {port_mult:.2f}x"
+        )
+    seasonal_status = (
+        f"季节性Carry过滤：{'开' if params.get('seasonal_carry_filter', True) else '关'}"
+        "（LH/C/JD/AP/PK/A/RM 禁用Carry入仓，保留客观展示）"
+        if params.get("seasonal_carry_filter", True) else
+        "季节性Carry过滤：关（所有有效Carry均可入仓）"
+    )
 
     # --- 1) 终端摘要（精简、可直接呈现给用户） ---
     s_lines: list[str] = []
     s_lines.append(f"=== 商品期货三周期多空信号（数据截至 {latest_as_of}｜生成 {now_str}）===")
     s_lines.append(f"品种池：{params.get('universe_display', '未标注')}")
+    s_lines.append(port_status + "｜" + seasonal_status)
     s_lines.append(
         f"仓位引擎：{profile_key}（{profile_label}）｜换手缓冲带：{buf_pct*100:.0f}%"
         + (
@@ -1449,6 +1662,7 @@ def build_markdown_report(
              "量化分位仅作赔率/过热提示，远期产能与产业基本面需结合人工或 Agent 专项核查。\n")
     m.append(f"- **生成时间**：{now_str}")
     m.append(f"- **品种池**：{params.get('universe_display', '未标注')}")
+    m.append(f"- **{port_status}**；{seasonal_status}")
     m.append(f"- **数据截止交易日**：{latest_as_of}（仓单日报：{wsr_date or '未获取/降级'}）")
     m.append(f"- **覆盖品种**：{len(items)} 个（缺口/跳过 {len(skipped)} 个）")
     m.append(
@@ -1652,6 +1866,20 @@ def main(argv: list[str] | None = None) -> int:
         default=0.20,
         help="换手缓冲带阈值（默认 0.20，即同向变动 <20%% 免动；0 关闭）",
     )
+    ap.add_argument(
+        "--seasonal-carry-filter",
+        choices=["true", "false"],
+        default="true",
+        help="对生鲜/跨作农副品种(LH/C/JD/AP/PK/A/RM)禁用Carry入仓，仅按趋势定仓（默认 true）",
+    )
+    ap.add_argument(
+        "--portfolio-vol-target",
+        type=float,
+        default=0.10,
+        help="组合层目标年化波动率（默认 0.10=10%%；0 关闭二次缩放）",
+    )
+    ap.add_argument("--portfolio-vol-win", type=int, default=60, help="组合基础轨迹波动窗口（默认 60）")
+    ap.add_argument("--portfolio-vol-cap", type=float, default=4.0, help="组合二次缩放上限（默认 4.0x）")
     ap.add_argument("--carry-span", type=int, default=20, help="Carry EMA 平滑窗口（默认 20）")
     ap.add_argument("--carry-scale", type=float, default=0.10, help="Carry 连续信号封顶年化率（默认 0.10）")
     ap.add_argument("--fetch-only", action="store_true", help="仅增量刷库，不生成信号报告")
@@ -1661,7 +1889,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-stale", action="store_true", help="允许使用超过 max-stale-days 的历史缓存")
     ap.add_argument("--no-wsr", action="store_true", help="跳过仓单日报查询")
     ap.add_argument("--json", default="", help="将完整结构化结果写入指定 JSON 文件")
-    args = ap.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    portfolio_target_explicit = any(
+        arg == "--portfolio-vol-target" or arg.startswith("--portfolio-vol-target=")
+        for arg in raw_argv
+    )
+    args = ap.parse_args(raw_argv)
 
     universe_key, universe_label, universe = resolve_universe(args.codes, args.universe)
     universe_display = f"{universe_key} · {universe_label}({len(universe)})"
@@ -1741,6 +1974,7 @@ def main(argv: list[str] | None = None) -> int:
         wsr_map, wsr_date = fetch_warehouse_receipts(latest_td, token)
 
     # 第 3 步：逐品种算三周期多空信号 + 组合层等权波动率仓位
+    seasonal_carry_filter = args.seasonal_carry_filter == "true"
     items: list[dict] = []
     for code in universe:
         if code not in loaded:
@@ -1755,17 +1989,43 @@ def main(argv: list[str] | None = None) -> int:
             carry_scale=args.carry_scale,
             wsr_info=wsr_map.get(sym),
             profile=args.profile,
+            seasonal_carry_filter=seasonal_carry_filter,
         )
         items.append(it)
+
+    portfolio_vol_auto_disabled = bool(
+        universe_key == "codes" and len(loaded) < 5 and not portfolio_target_explicit
+        and args.portfolio_vol_target > 0
+    )
+    portfolio_vol_target = 0.0 if portfolio_vol_auto_disabled else args.portfolio_vol_target
+    port_vol_mult, portfolio_base_vol, portfolio_vol_samples = calc_portfolio_vol_multiplier(
+        loaded,
+        items,
+        portfolio_vol_target=portfolio_vol_target,
+        portfolio_vol_win=args.portfolio_vol_win,
+        portfolio_vol_cap=args.portfolio_vol_cap,
+        vol_target=args.vol_target,
+        vol_cap=args.vol_cap,
+        carry_span=args.carry_span,
+        carry_scale=args.carry_scale,
+        profile=args.profile,
+        seasonal_carry_filter=seasonal_carry_filter,
+        min_bars=args.min_bars,
+    )
 
     # 第 4 步：施加换手缓冲带 + 对比历史状态 + 写报告
     prev_state = load_state(state_file)
     prev_as_of = prev_state.get("as_of") if prev_state else None
     universe_signature = f"{universe_key}:" + ",".join(sorted(universe))
-    config_changed = state_config_changed(prev_state, universe_signature, args.profile)
+    config_changed = state_config_changed(
+        prev_state, universe_signature, args.profile,
+        seasonal_carry_filter=seasonal_carry_filter,
+        portfolio_vol_target=portfolio_vol_target,
+    )
     buffer_counts = apply_rebalance_buffer(
         items, None if config_changed else prev_state,
-        buffer_pct=args.rebalance_buffer, vol_target=args.vol_target
+        buffer_pct=args.rebalance_buffer, vol_target=args.vol_target,
+        port_vol_mult=port_vol_mult,
     )
     changes = diff_states(prev_state, items)
     if config_changed:
@@ -1789,6 +2049,14 @@ def main(argv: list[str] | None = None) -> int:
         "universe_display": universe_display,
         "min_bars": args.min_bars,
         "dry_run": args.dry_run,
+        "seasonal_carry_filter": seasonal_carry_filter,
+        "portfolio_vol_target": portfolio_vol_target,
+        "portfolio_vol_win": args.portfolio_vol_win,
+        "portfolio_vol_cap": args.portfolio_vol_cap,
+        "portfolio_vol_multiplier": port_vol_mult,
+        "portfolio_base_vol": portfolio_base_vol,
+        "portfolio_vol_samples": portfolio_vol_samples,
+        "portfolio_vol_auto_disabled": portfolio_vol_auto_disabled,
     }
     summary, report_md = build_markdown_report(
         items, skipped, changes, prev_as_of, wsr_date, params

@@ -13,7 +13,7 @@ import csv
 import importlib.util
 import json
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -1005,4 +1005,96 @@ def test_weekly_guard_warning_and_dry_run(tmp_path, capsys):
     assert "未回写持仓状态" in out
     # state.json 必须保持原样未被改写
     assert json.loads(state.read_text(encoding="utf-8")) == orig_state
+
+
+def test_vol_target_prefers_new_target_basket_over_old_holdings(tmp_path):
+    """低波老仓被清洗后切换高波新目标，波控须当周立即按新篮子缩放。"""
+    today = date.today()
+    wl = tmp_path / "watchlist.yaml"
+    wl.write_text(
+        "- ts_code: NEW1.SH\n  name: 新目标一\n"
+        "- ts_code: NEW2.SH\n  name: 新目标二\n"
+        "- ts_code: OLD.SH\n  name: ST老仓\n",
+        encoding="utf-8",
+    )
+    high_rows: list[dict] = []
+    for i in range(109):
+        high_rows.append(_bar(today - timedelta(days=(129 - i) * 3), 100.0, vol=5000.0))
+    for j in range(21):
+        close = 104.0 if j % 2 == 0 else 101.0
+        high_rows.append(_bar(today - timedelta(days=(20 - j) * 3), close, vol=5000.0))
+    high_rows = _fill_pct(high_rows)
+    old_rows = _clean_rows(end=today, day_step=3)
+    store = tmp_path / "store"
+    _write_store(store, {"NEW1.SH": high_rows, "NEW2.SH": high_rows, "OLD.SH": old_rows})
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({
+        "as_of": "2024-06-01", "cash_pct": 0.9375, "signal": "signal", "regime": "up",
+        "target": ["OLD.SH"], "positions": [{"ts_code": "OLD.SH", "weight": 0.0625}],
+    }), encoding="utf-8")
+    rc = m.main([
+        "--watchlist", str(wl), "--state", str(state),
+        "--store", str(store), "--out-dir", str(tmp_path / "out"),
+    ])
+    assert rc == 0
+    st = json.loads(state.read_text(encoding="utf-8"))
+    assert set(st["target"]) == {"NEW1.SH", "NEW2.SH"}
+    assert st["vol_source"] == "本期目标组合（2 只）"
+    assert set(st["vol_basket"]) == {"NEW1.SH", "NEW2.SH"}
+    assert st["realized_vol"] > 0.30
+    assert 0.1 < st["vol_scale"] < 0.7
+    p = StrategyParams()
+    old_series = m.rows_to_series("OLD.SH", old_rows)
+    _, old_vol, _ = m.compute_vol_target({"OLD.SH": old_series}, ["OLD.SH"], p)
+    assert old_vol is not None and old_vol < st["realized_vol"]
+    assert st["vol_scale"] == pytest.approx(p.vol_target / st["realized_vol"], abs=0.001)
+
+
+def test_true_list_date_overrides_short_csv_span(tmp_path):
+    """真实上市已满五年的老股，不因 420 天窗口内仅有 130 根日 K 被误杀。"""
+    today = date.today()
+    code = "600519.SH"
+    wl = _write_watchlist(tmp_path, [code])
+    store = tmp_path / "store"
+    rows = _clean_rows(end=today, n=130, day_step=1)
+    assert (m._to_date(rows[-1]["trade_date"]) - m._to_date(rows[0]["trade_date"])).days == 129
+    _write_store(store, {code: rows})
+    list_date = today - timedelta(days=5 * 365)
+    fp = store / "_stock_basic.csv"
+    fp.write_text(
+        "ts_code,name,list_date\n"
+        f"{code},贵州茅台,{list_date.strftime('%Y%m%d')}\n",
+        encoding="utf-8",
+    )
+    dates = m.load_list_dates(store)
+    assert dates[code] == list_date
+    state = tmp_path / "state.json"
+    rc = m.main([
+        "--watchlist", str(wl), "--state", str(state),
+        "--store", str(store), "--out-dir", str(tmp_path / "out"),
+    ])
+    assert rc == 0
+    st = json.loads(state.read_text(encoding="utf-8"))
+    assert st["target"] == [code]
+    report = next((tmp_path / "out").glob("plan_*.md")).read_text(encoding="utf-8")
+    assert "不足次新门槛" not in report
+
+
+def test_early_rt_rebalance_warning_boundaries():
+    """09:30–14:40 的正式 rt 调仓提醒，dry-run 与正常尾盘窗口不提醒。"""
+    early = datetime(2026, 12, 11, 10, 0)
+    text = m.early_rt_rebalance_warning(True, ["600519.SH"], early)
+    assert "盘中过早调仓提醒" in text
+    assert "14:45–14:50" in text
+    assert m.early_rt_rebalance_warning(False, ["600519.SH"], early) == ""
+    assert m.early_rt_rebalance_warning(True, [], early) == ""
+    assert m.early_rt_rebalance_warning(
+        True, ["600519.SH"], datetime(2026, 12, 11, 9, 29)
+    ) == ""
+    assert m.early_rt_rebalance_warning(
+        True, ["600519.SH"], datetime(2026, 12, 11, 14, 41)
+    ) == ""
+    assert "盘中过早调仓提醒" in m.early_rt_rebalance_warning(
+        True, ["600519.SH"], datetime(2026, 12, 11, 14, 40)
+    )
 

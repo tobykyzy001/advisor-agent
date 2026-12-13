@@ -501,3 +501,130 @@ def test_plan_distinguishes_normal_and_short_history(tmp_path: Path, capsys):
     pt_line = next(line for line in lines if line.startswith("PT.GFE"))
     assert rb_line.endswith("正常")
     assert pt_line.endswith("正常(短史)")
+
+
+def test_seasonal_no_carry_excludes_carry_weight_but_preserves_display(tmp_path: Path):
+    """生鲜品种只剔除 Carry 入仓权重，客观展示完整；CLI 可恢复旧行为。"""
+    for code in ("LH.DCE", "JD.DCE"):
+        ser = _make_series(320, daily_ret=0.002, carry_ann=-0.15)
+        filtered = fs.evaluate_instrument(code, ser, profile="core2_rp")
+        old = fs.evaluate_instrument(code, ser, profile="core2_rp", seasonal_carry_filter=False)
+        assert filtered["carry_seasonal_excluded"] is True
+        assert filtered["carry_ema20_pct"] == old["carry_ema20_pct"]
+        assert filtered["carry_raw_pct"] == old["carry_raw_pct"]
+        assert filtered["carry_near"] == old["carry_near"]
+        assert filtered["carry_far"] == old["carry_far"]
+        assert math.isclose(filtered["composite"], filtered["kama_dual"])
+        assert math.isclose(filtered["mid_score"], filtered["goulding"])
+        assert filtered["mid_divergence"] is False
+        assert filtered["carry_label"].endswith("(季节性禁入)")
+        expected_old = 0.35 * old["kama_dual"] + 0.65 * old["carry_sig"]
+        assert math.isclose(old["composite"], expected_old)
+        assert old["composite"] != filtered["composite"]
+
+    cache_dir = tmp_path / "cache"
+    out_dir = tmp_path / "out"
+    json_out = tmp_path / "result.json"
+    fs.save_cache(str(cache_dir), "LH.DCE", _make_series(100, 0.002, -0.15))
+    rc = fs.main([
+        "--codes", "LH", "--no-fetch", "--dry-run", "--seasonal-carry-filter", "false",
+        "--cache-dir", str(cache_dir), "--out-dir", str(out_dir), "--json", str(json_out),
+    ])
+    assert rc == 0
+    item = json.loads(json_out.read_text(encoding="utf-8"))["items"][0]
+    assert item["carry_seasonal_excluded"] is False
+    assert not item["carry_label"].endswith("(季节性禁入)")
+    assert math.isclose(item["composite"], 0.35 * item["kama_dual"] + 0.65 * item["carry_sig"])
+
+
+def test_portfolio_vol_target_secondary_scaling_and_codes_guard(tmp_path: Path):
+    """60 日基础轨迹可放大低波组合；关闭及少量自定义品种守卫均退回 1/N。"""
+    codes = ["RB.SHF", "CU.SHF", "AU.SHF", "AG.SHF"]
+    loaded = {
+        code: _make_series(130, daily_ret=0.0002 + i * 0.00005, carry_ann=0.12)
+        for i, code in enumerate(codes)
+    }
+    # 同步缩放收益与复权价格，构造低波但仍有趋势/Carry 分散的有效组合。
+    for ser in loaded.values():
+        eq, raw = 1.0, 3000.0
+        for bar in ser:
+            bar["ret"] *= 0.1
+            eq *= 1.0 + bar["ret"]
+            raw *= 1.0 + bar["ret"]
+            bar["price_adj"] = eq
+            bar["high_adj"] = eq * 1.001
+            bar["low_adj"] = eq * 0.999
+            bar["raw_close"] = raw
+    items = [fs.evaluate_instrument(code, loaded[code]) for code in codes]
+    multiplier, sigma_base, samples = fs.calc_portfolio_vol_multiplier(
+        loaded, items, portfolio_vol_target=0.10, portfolio_vol_win=60,
+    )
+    assert samples >= 60
+    assert sigma_base is not None and 0 < sigma_base < 0.10
+    assert multiplier > 1.0
+    assert math.isclose(multiplier, min(4.0, 0.10 / sigma_base))
+    assert fs.calc_portfolio_vol_multiplier(loaded, items, portfolio_vol_target=0) == (1.0, None, 0)
+
+    sample = [{"code": "RB.SHF", "contract": "RB2705.SHF", "raw_lev": 0.40}]
+    fs.apply_rebalance_buffer(sample, None, port_vol_mult=2.0)
+    assert sample[0]["base_weight_pct"] == 40.0
+    assert sample[0]["target_weight_pct"] == 80.0
+    assert sample[0]["exec_weight_pct"] == 80.0
+
+    cache_dir = tmp_path / "cache"
+    for code in codes[:2]:
+        fs.save_cache(str(cache_dir), code, loaded[code])
+    base_args = [
+        "--codes", "RB,CU", "--no-fetch", "--dry-run",
+        "--cache-dir", str(cache_dir),
+    ]
+    shut_json = tmp_path / "shut.json"
+    rc = fs.main([
+        *base_args, "--out-dir", str(tmp_path / "out_off"), "--json", str(shut_json),
+        "--portfolio-vol-target", "0",
+    ])
+    assert rc == 0
+    shut = json.loads(shut_json.read_text(encoding="utf-8"))
+    assert shut["params"]["portfolio_vol_multiplier"] == 1.0
+    for item in shut["items"]:
+        assert math.isclose(item["target_weight_pct"], item["raw_lev"] / 2 * 100)
+        assert math.isclose(item["base_weight_pct"], item["target_weight_pct"])
+
+    guard_json = tmp_path / "guard.json"
+    rc = fs.main([
+        *base_args, "--out-dir", str(tmp_path / "out_guard"), "--json", str(guard_json),
+    ])
+    assert rc == 0
+    guard = json.loads(guard_json.read_text(encoding="utf-8"))
+    assert guard["params"]["portfolio_vol_target"] == 0.0
+    assert guard["params"]["portfolio_vol_auto_disabled"] is True
+    assert [x["target_weight_pct"] for x in guard["items"]] == [
+        x["target_weight_pct"] for x in shut["items"]
+    ]
+    prev = {"params": {
+        "universe_signature": "standard:RB.SHF", "profile": "core2_rp",
+        "seasonal_carry_filter": True, "portfolio_vol_target": 0.10,
+    }}
+    assert fs.state_config_changed(
+        prev, "standard:RB.SHF", "core2_rp", seasonal_carry_filter=False,
+    ) is True
+    assert fs.state_config_changed(
+        prev, "standard:RB.SHF", "core2_rp", portfolio_vol_target=0.0,
+    ) is True
+
+
+def test_classify_bucket_no_sign_contradiction():
+    """回调/反弹标签不得与实际综合仓位方向反挂，趋势对冲单独标识。"""
+    bucket, advice = fs.classify_bucket(
+        "多", "空", "空", 1.0, -1.0, -1.0, 0.30, -1.0,
+    )
+    assert bucket == "空头反弹·短多占优"
+    assert "轻仓试多" in advice
+    bucket, _ = fs.classify_bucket(
+        "空", "空", "空", -1.0, -1.0, -1.0, 0.30, -1.0,
+    )
+    assert bucket == "趋势偏空·贴水对冲多"
+    bucket, _ = fs.classify_bucket(
+        "多", "多", "多", 1.0, 1.0, 1.0, -0.30, 1.0,
+    )
+    assert bucket == "趋势偏多·升水对冲空"

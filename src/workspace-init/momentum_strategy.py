@@ -42,7 +42,7 @@
      - 剔除北交所（.BJ/.BJSE 后缀，30cm 涨跌幅易污染动量极值）
      - 剔除 ST/*ST（观察仓名称含 ST）
      - 剔除停牌（末根成交量 ≤ 0 或末根日期落后于全池最新信号日）
-     - 剔除次新（库内历史自然日跨度 < 365 日，配合 --full-days 420 刷库）
+     - 剔除次新（优先 _stock_basic.csv / _basic_all.csv 的真实 list_date；缺失才回退库内跨度 < 365 日）
      - 流动性下限（近 20 日日均估算成交额 close×vol×100 ≥ 3000 万元）
   第一步 过滤（清洗关 + 趋势关 + 反追高关 + 数据关全过才算「合格」）：
      - 趋势关：close ≥ MA120（收盘站在 120 日均线上方）
@@ -61,8 +61,8 @@
 波动率目标仓位管理（对齐聚宽 v2.11/v2.15，Barroso & Santa-Clara 2015）：
   - 默认开启（--use-vol-target true，纯股票腿目标年化波动 25%、窗口 21 个交易日，上限 1.0
     只降不加杠杆；纯股票腿 25% 折算到 70%/30% 红利哑铃总组合约等价聚宽回测口径 18%）。
-  - 基于本地行情库计算组合近 21 日等权日收益的年化实现波动率 σ（优先用当前老仓，无老仓时
-    回退用本期目标组合），股票腿敞口缩放系数 vol_scale = min(1.0, 0.25 / σ)。
+  - 基于本地行情库计算组合近 21 日等权日收益的年化实现波动率 σ（优先用本期目标组合，
+    仅目标组合为空时回退当前老仓），股票腿敞口缩放系数 vol_scale = min(1.0, 0.25 / σ)。
   - 实际单票权重 = (1 / max_positions) × vol_scale，其余仓位留存现金/货币基金；
     若外层采用 70%/30% 哑铃结构，本系数作用于 70% 股票腿本身。
 
@@ -72,9 +72,9 @@
     周中仅查看排名请传 --dry-run（或设 STRATEGY_MOMENTUM_DECISION_MODE=decision_runs），
     避免高频换手洗掉老仓。
   - 等权 + 波动缩放：单一标的权重 = (1 / max_positions) × vol_scale。
-  - 退出机制：**纯滚动**。持仓期间没有任何价格型止损在跑——股票跌出快/慢榜前
-    buffer_rank（24）名缓冲 → 下次调仓被移出目标组合 → 生成 zero_out 清仓单。
-    跌破 MA120 只是失去「新买入资格」，已持仓的仍靠前 24 名缓冲决定去留。
+  - 退出机制：**周频复核、纯规则滚动，无独立价格止损**。每周调仓时老仓同样受硬过滤：
+    close < MA120、偏离 MA20 > 28%、近 5 日涨幅 > 24%，或跌出快/慢榜前 buffer_rank（24）
+    名缓冲，均在当期移出目标组合并生成 zero_out 清仓单；过滤阈值对应 A 股短期强反转保护。
   - 流动性：单票下单量 ≤ 信号日成交量 × max_trade_vol_ratio（默认 10%）。
   - 成交口径：信号日（T）收盘算信号，按 T 日收盘价成交；回滚开关见 --dry-run /
     STRATEGY_MOMENTUM_DECISION_MODE。
@@ -125,7 +125,7 @@ import math
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from statistics import median, pstdev
 
@@ -195,7 +195,7 @@ class StrategyParams:
     exclude_bj: bool = True        # 剔除北交所（.BJ/.BJSE，30cm 涨跌幅污染动量极值）
     exclude_st: bool = True        # 剔除 ST/*ST（按观察仓名称含 ST 识别）
     exclude_paused: bool = True    # 剔除停牌（末根零成交或末根日期落后于信号日）
-    min_list_days: int = 365       # 次新门槛：库内历史自然日跨度下限（0=关闭）
+    min_list_days: int = 365       # 次新门槛：真实上市天数优先，缺失回退库内跨度（0=关闭）
     min_avg_amount: float = 3e7    # 流动性门槛：近 20 日均估算成交额下限（元，默认 3000 万；0=关闭）
     # ── 波动率目标仓位（对齐聚宽 v2.11/v2.15 SKILL_VOL_TARGET_DEF） ──────
     use_vol_target: bool = True    # 21 日实现波动率目标刹车（False 关闭）
@@ -231,7 +231,7 @@ class Decision:
     rush5: float = 0.0         # 近 5 日涨幅
     volume: float = 0.0        # 信号日成交量（流动性约束用，单位：手）
     avg_amount20: float = 0.0  # 近 20 日均估算成交额（元，close × vol × 100）
-    list_span_days: int = 0    # 库内首根至末根自然日跨度（次新过滤用）
+    list_span_days: int = 0    # 真实上市天数优先；无基础表时回退库内首末根自然日跨度
     is_paused: bool = False    # 末根零成交或末根交易日落后于全池最新信号日
     has_history: bool = False  # 历史是否达标（≥ history_min）
     qualified: bool = False    # 清洗关 + 三道过滤关是否合格
@@ -422,8 +422,25 @@ def _is_st(name: str) -> bool:
     return "ST" in (name or "").upper()
 
 
+def load_list_dates(store_dir: Path) -> dict[str, date]:
+    """读取股票真实上市日期；主表优先，兼容工作区已有 _basic_all.csv。"""
+    result: dict[str, date] = {}
+    for fp in (store_dir / "_stock_basic.csv", store_dir.parent / "_basic_all.csv"):
+        try:
+            with fp.open("r", encoding="utf-8-sig", newline="") as fh:
+                for row in csv.DictReader(fh):
+                    code = (row.get("ts_code") or "").strip().upper()
+                    listed = _to_date((row.get("list_date") or "").strip())
+                    if code and listed is not None:
+                        result.setdefault(code, listed)
+        except OSError:
+            continue
+    return result
+
+
 def compute_metrics(series: Series, p: StrategyParams,
-                    ref_date: date | None = None) -> Decision:
+                    ref_date: date | None = None,
+                    list_date: date | None = None) -> Decision:
     """对单只股票计算全部动量/均线与清洗指标。数据不足时 has_history=False。
 
     全部指标基于前复权收盘价（series.adj_closes）计算；Decision.close 仍记录
@@ -435,7 +452,11 @@ def compute_metrics(series: Series, p: StrategyParams,
     if series.bars:
         d.close = series.bars[-1].close
         d.volume = series.bars[-1].volume
-        d.list_span_days = (series.bars[-1].date - series.bars[0].date).days
+        d.list_span_days = (
+            ((ref_date or series.bars[-1].date) - list_date).days
+            if list_date is not None
+            else (series.bars[-1].date - series.bars[0].date).days
+        )
         d.is_paused = (d.volume <= 0) or (
             ref_date is not None and series.bars[-1].date < ref_date
         )
@@ -481,7 +502,7 @@ def _filter(d: Decision, p: StrategyParams) -> None:
     else:
         if p.min_list_days > 0 and d.list_span_days < p.min_list_days:
             reasons.append(
-                f"库内历史跨度仅 {d.list_span_days} 自然日，不足次新门槛 {p.min_list_days} 日"
+                f"上市时长/可用历史跨度仅 {d.list_span_days} 自然日，不足次新门槛 {p.min_list_days} 日"
             )
         if p.min_avg_amount > 0 and d.avg_amount20 < p.min_avg_amount:
             reasons.append(
@@ -750,6 +771,24 @@ def _plan(watchlist_path: Path, store_dir: Path, history_min: int = 121) -> int:
     return 0
 
 
+def early_rt_rebalance_warning(
+    write_plan: bool,
+    rt_codes: list[str],
+    now_bj: datetime | None = None,
+) -> str:
+    """早盘至 14:40 的 rt=1 正式调仓提醒；只提示，不阻断正常状态回写。"""
+    if not write_plan or not rt_codes:
+        return ""
+    now_bj = now_bj or (datetime.now(UTC) + timedelta(hours=8))
+    minute = now_bj.hour * 60 + now_bj.minute
+    if not 9 * 60 + 30 <= minute <= 14 * 60 + 40:
+        return ""
+    return (
+        "> ⚠️ 盘中过早调仓提醒：当前早于 14:45 且含 rt=1 盘中临时K线，已回写 state.json；"
+        "若非正式尾盘调仓，请使用 --dry-run，并于 14:45–14:50 或收盘后复核重跑。"
+    )
+
+
 def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
          out_dir: Path, write_plan: bool = True, store_dir: Path = Path("output/quotes-store")) -> int:
     try:
@@ -789,6 +828,7 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
     # 盘中临时K线感知：fetch_quotes --realtime 写入的 rt=1 末根 → 信号基于近收盘价
     # 时点而非正式收盘价，标准输出与报告都如实标注（收盘后刷库自动覆盖为正式K线）
     rt_codes = [c for c in sorted(raw) if store_last_bar_rt(store_dir, c)]
+    early_rt_warning = early_rt_rebalance_warning(write_plan, rt_codes)
     if rt_codes:
         print(f"[notice] {len(rt_codes)}/{len(raw)} 只库内末根为盘中临时K线（rt=1，"
               f"fetch_quotes --realtime 写入）：本信号基于近收盘价时点，收盘后重新"
@@ -827,7 +867,11 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
     signal_date_obj = max(last_dates) if last_dates else None
     signal_date = signal_date_obj.isoformat() if signal_date_obj else ""
 
-    decisions = [compute_metrics(s, p, ref_date=signal_date_obj) for s in series_list]
+    list_dates = load_list_dates(store_dir)
+    decisions = [
+        compute_metrics(s, p, ref_date=signal_date_obj, list_date=list_dates.get(s.symbol))
+        for s in series_list
+    ]
     for d in decisions:
         d.name = name_map.get(d.ts_code, "")
         _filter(d, p)
@@ -857,15 +901,14 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
         if not target and current and p.hold_on_empty:
             target = sorted(current)
 
-    # 21 日组合波动率目标（优先用当前老仓估算，无老仓时回退用本期目标组合）
+    # 21 日组合波动率目标：优先本期新目标篮子，消除高换手调仓周的一周滞后。
     series_map = {s.symbol: s for s in series_list}
-    cur_in_store = [c for c in sorted(current) if c in series_map]
-    if cur_in_store:
-        vol_basket = cur_in_store
-        vol_source = f"当前老仓（{len(vol_basket)} 只）"
-    else:
-        vol_basket = [c for c in target if c in series_map]
+    vol_basket = [c for c in target if c in series_map]
+    if vol_basket:
         vol_source = f"本期目标组合（{len(vol_basket)} 只）"
+    else:
+        vol_basket = [c for c in sorted(current) if c in series_map]
+        vol_source = f"当前老仓（{len(vol_basket)} 只）"
     vol_scale, realized_vol, vol_days = compute_vol_target(series_map, vol_basket, p)
 
     base_weight = 1.0 / p.max_positions if p.max_positions else 0.0
@@ -917,6 +960,9 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
     detail_lines: list[str] = []
     lines.append("# 中期动量轮动策略 · 组合信号")
     lines.append("")
+    if early_rt_warning:
+        lines.append(early_rt_warning)
+        lines.append("")
     lines.append(f"- 生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     lines.append(f"- 信号日：{signal_date}（按 T 日收盘价成交）")
     lines.append("- 策略频率：周频（建议每周五 14:45–14:50 调仓一次，与聚宽回测口径一致）")
@@ -999,7 +1045,7 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
                 f"{d.mom120:.1%} | {d.close:.2f} | {tag} |"
             )
         lines.append("")
-        lines.append("> 持仓期间无价格止损，退出靠排名跌出前 24 名缓冲被动滚动（zero_out）。")
+        lines.append("> 持仓期间无独立价格止损；周频复核触发 MA120、28%/24% 反追高或前 24 名缓冲规则时移出（zero_out）。")
         lines.append("")
     else:
         lines.append("")
@@ -1092,6 +1138,8 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
         "vol_target_enabled": bool(p.use_vol_target and p.vol_target > 0),
         "realized_vol": round(realized_vol, 4) if realized_vol is not None else None,
         "vol_scale": round(vol_scale, 4),
+        "vol_source": vol_source,
+        "vol_basket": vol_basket,
         "signal": signal,
         "regime": regime,
         "target": target,
@@ -1152,7 +1200,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--exclude-paused", choices=["true", "false"], default="true",
                     help="票池清洗：剔除停牌或最新交易日零成交标的（默认 true）")
     ap.add_argument("--min-list-days", type=int, default=365,
-                    help="票池清洗：次新门槛，库内自然日跨度下限（默认 365 日，0 关闭）")
+                    help="票池清洗：次新门槛，真实 list_date 优先、缺失回退库内跨度（默认 365 日，0 关闭）")
     ap.add_argument("--min-avg-amount", type=float, default=3e7,
                     help="票池清洗：近 20 日均估算成交额下限（元，默认 3e7=3000万，0 关闭）")
     ap.add_argument("--use-vol-target", choices=["true", "false"], default="true",

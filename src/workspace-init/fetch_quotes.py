@@ -53,6 +53,8 @@
   （510300 实测分红日 pct_chg 与 close/除权昨收-1 完全一致）。
   临时K线的 pct_chg 按实时源昨收推算（除权日实时源昨收即除权口径昨收，口径一致）。
 - 幂等合并：同一批增量重复合并结果不变，中途失败重跑无副作用。
+- 动量长历史刷库（--min-bars >=121）同时维护 <store>/_stock_basic.csv：7 天刷新一次，
+  stock_basic 取 ts_code,name,list_date 并原子写入；接口异常静默降级，不阻断行情主流程。
 
 token 来源（优先级）：--token 参数 > 环境变量 TUSHARE_TOKEN > 工作区 .env 里的
 TUSHARE_TOKEN=…（支持引号与 export 前缀）。tushare pro token 见 https://tushare.pro。
@@ -499,6 +501,49 @@ class _Throttle:
         self._last = time.monotonic()
 
 
+def refresh_stock_basic_if_needed(
+    store_dir: Path,
+    codes: list[str],
+    token: str,
+    throttle: _Throttle,
+) -> bool:
+    """按需刷新股票上市日期缓存；接口异常静默降级，不阻断行情刷库。"""
+    if not any(daily_api_name(code) == "daily" for code in codes):
+        return False
+    fp = store_dir / "_stock_basic.csv"
+    try:
+        if fp.exists() and time.time() - fp.stat().st_mtime <= 7 * 86400:
+            return False
+    except OSError:
+        pass
+    try:
+        throttle.wait()
+        rows = ts_post_retry(
+            "stock_basic", token, {}, fields="ts_code,name,list_date",
+        )
+    except Exception:  # noqa: BLE001 - 基础表只是次新股过滤增强，失败时沿用行情跨度
+        return False
+    basic_rows = [row for row in rows if row.get("ts_code") and row.get("list_date")]
+    if not basic_rows:
+        return False
+    tmp = fp.with_name(fp.name + ".tmp")
+    try:
+        store_dir.mkdir(parents=True, exist_ok=True)
+        with tmp.open("w", encoding="utf-8", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=["ts_code", "name", "list_date"])
+            writer.writeheader()
+            for row in sorted(basic_rows, key=lambda x: str(x.get("ts_code") or "")):
+                writer.writerow({k: row.get(k, "") or "" for k in writer.fieldnames})
+        os.replace(tmp, fp)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+    return True
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # 实时行情（--realtime：盘中/近收盘用公开实时报价补今日临时K线，免 token）
 # ═══════════════════════════════════════════════════════════════════════════
@@ -736,6 +781,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
     token = resolve_token(args.token, Path(args.env))
     throttle = _Throttle(args.interval)
     today = date.today().strftime("%Y%m%d")
+    if args.min_bars >= 121:
+        refresh_stock_basic_if_needed(store_dir, codes, token, throttle)
 
     # 对照库内状态分三类：增量（补尾巴）/ 全量（新票或根数不足）/ 免取（已到今天）
     # 另：库内 pct_chg 列存在缺口（旧版六列库 / 增量时段未回补）的标的重取
