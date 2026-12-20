@@ -13,6 +13,7 @@
   },
   "files": [
     "src/",
+    ".agents/skills/theme-catalyst/",
     ".agents/skills/feishen-trading-logic/",
     ".agents/skills/etf-rotation/",
     ".agents/skills/stock-valuation/",

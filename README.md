@@ -63,6 +63,7 @@ pnpm exec dsh plugin --profile web add advisor-agent
 | `watchlist-manager` | 观察仓管理 | `action`（add/list/set/rm/check）、`code`（add/set/rm/check 必填）、`name`/`note`/`set_params`（可选）、`search`（list 搜索：关键字或 `--where KEY=VALUE`，可选） | ✅ |
 | `report-reading` | 研报阅读 | `entry`（研报入口：本地 .txt/.md/.html 路径或 http(s) 链接；PDF 需先转文本） | ✅ |
 | `bili-video-summary` | B站视频总结 | `video`（链接/BV号） | ✅ |
+| `theme-catalyst` | 题材催化 · 竞价联动 | `theme_id`、`catalyst_level`、`pub_time`、`decision_time`、`summary`（可选）、`macro_sentiment_quantile`（可选）、`histories_json` / `auctions_json` / `config_json`（可选）、`payload_file`（可选，优先直读） | ✅ |
 
 ### 配置项
 
@@ -71,7 +72,7 @@ pnpm exec dsh plugin --profile web add advisor-agent
 | 字段 | 含义 | 默认 |
 |---|---|---|
 | `enabled` | 总开关：关闭后侧边栏不显示入口 | `true` |
-| `enabledSkills` | 启用的 skill id 列表 | `["stock-valuation","report-reading","feishen-trading-logic","copy-trade","workspace-init","w-bottom-screener","watchlist-manager","bili-video-summary","prosperity-picking"]` |
+| `enabledSkills` | 启用的 skill id 列表 | 默认包含个股估值、研报阅读、抄作业、工作区初始化、W底筛选、动量/ETF 轮动、期货信号、宏观档位、题材催化竞价等（完整列表见 `src/index.js` 的 `DEFAULT_ENABLED_SKILLS`） |
 | `defaultTarget` | 点「运行」默认投递目标：`new`(新开会话) / `current`(当前会话) | `new` |
 | `tushareToken` | tushare pro token：配置后随工具指令以 `--token` 参数传给 fetch_quotes.py；留空回退环境变量 `TUSHARE_TOKEN` / 工作区 `.env`（token 会出现在指令文本中） | `""` |
 

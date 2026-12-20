@@ -21,5 +21,6 @@
           - watchlist-manager
           - bili-video-summary
           - prosperity-picking
+          - theme-catalyst
         defaultTarget: new
         tushareToken: ''

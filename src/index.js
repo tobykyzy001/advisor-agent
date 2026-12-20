@@ -130,6 +130,13 @@ const STOCK_VAL_ASSETS = [
   [STOCK_VAL_DATA_ENDPOINT, STOCK_VAL_DATA_PATH, 'stock-valuation/data-source.md', 'text/markdown; charset=utf-8'],
   [STOCK_VAL_SNAPSHOT_ENDPOINT, STOCK_VAL_SNAPSHOT_PATH, 'stock-valuation/fetch_snapshot.py', 'text/x-python; charset=utf-8'],
 ]
+// 题材催化与 9:25 竞价路由引擎（纯标准库多文件包）：随包分发到目标工作区
+// scripts/theme_catalyst/，面板指令以 python -m scripts.theme_catalyst.cli 调用；
+// 注册表与方法论文档以 .agents/skills/theme-catalyst/ 为单一真源，仓库根
+// skills/theme-catalyst/ 仅保留同名文件软链以兼容规格文档中的 CLI 命令。
+const THEME_CATALYST_PACKAGE_DIR = fileURLToPath(new URL('./quantify/theme_catalyst/', import.meta.url))
+const THEME_CATALYST_SKILL_PATH = fileURLToPath(new URL('../.agents/skills/theme-catalyst/SKILL.md', import.meta.url))
+const THEME_CATALYST_REGISTRY_PATH = fileURLToPath(new URL('../.agents/skills/theme-catalyst/themes_registry.json', import.meta.url))
 
 // ── /provision 预置资产白名单 ─────────────────────────────────────────────────
 // 键 = 目标工作区内的相对路径（POSIX 风格），值 = 随包分发的源文件绝对路径。
@@ -148,6 +155,11 @@ const PROVISION_ASSETS = new Map([
   ['scripts/etf_rotation_strategy.py', ETF_ROTATION_PATH],
   ['scripts/futures_signal.py', FUTURES_SIGNAL_PATH],
   ['scripts/macro_regime.py', MACRO_REGIME_PATH],
+  ['scripts/theme_catalyst/__init__.py', join(THEME_CATALYST_PACKAGE_DIR, '__init__.py')],
+  ['scripts/theme_catalyst/engine.py', join(THEME_CATALYST_PACKAGE_DIR, 'engine.py')],
+  ['scripts/theme_catalyst/cli.py', join(THEME_CATALYST_PACKAGE_DIR, 'cli.py')],
+  ['scripts/theme_catalyst/themes_registry.json', THEME_CATALYST_REGISTRY_PATH],
+  ['scripts/theme_catalyst/SKILL.md', THEME_CATALYST_SKILL_PATH],
   // ETF 目录是用户可补录的运行时资产，缺失才初始化，不能随每次投递覆盖。
   ['output/etf-rotation/etf-map.yaml', ETF_MAP_PATH],
   ['scripts/transcribe_video.py', TRANSCRIBE_PATH],
@@ -169,7 +181,7 @@ try {
 }
 
 // 默认启用的技能固定来自 lib/client.js 内联注册表 ADVISOR_SKILLS 的 id 集合；若丢失，用最小兜底。
-export const DEFAULT_ENABLED_SKILLS = ['stock-valuation', 'report-reading', 'copy-trade', 'workspace-init', 'w-bottom-screener', 'momentum-rotation', 'etf-rotation', 'futures-signal', 'macro-regime', 'bili-video-summary', 'feishen-trading-logic', 'prosperity-picking']
+export const DEFAULT_ENABLED_SKILLS = ['stock-valuation', 'report-reading', 'copy-trade', 'workspace-init', 'w-bottom-screener', 'momentum-rotation', 'etf-rotation', 'futures-signal', 'macro-regime', 'theme-catalyst', 'bili-video-summary', 'feishen-trading-logic', 'prosperity-picking']
 
 const defaults = Object.freeze({
   enabled: true,

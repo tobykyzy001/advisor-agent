@@ -1,0 +1,35 @@
+{
+  "version": "2026.12",
+  "themes": {
+    "huawei_ascend_harmony": {
+      "name": "华为昇腾与鸿蒙生态",
+      "keywords": ["昇腾", "910C", "950DT", "DeepInfer", "原生鸿蒙", "HarmonyOS", "鲲鹏", "超节点"],
+      "members": [
+        {"ts_code": "000158.SZ", "name": "常山北明", "tier": "leader_10cm", "board_limit": 10.0, "purity": "low", "note": "华为多产品钻石伙伴，昇腾采购占比约2.3%，强情绪记忆标杆"},
+        {"ts_code": "002261.SZ", "name": "拓维信息", "tier": "leader_10cm", "board_limit": 10.0, "purity": "medium", "note": "湘江鲲鹏+昇腾AI服务器+开源鸿蒙"},
+        {"ts_code": "600410.SH", "name": "华胜天成", "tier": "leader_10cm", "board_limit": 10.0, "purity": "medium", "note": "昇腾智算中心集成总包"},
+        {"ts_code": "300339.SZ", "name": "润和软件", "tier": "elastic_20cm", "board_limit": 20.0, "purity": "medium", "note": "OpenHarmony核心代码贡献方，20cm高频套利先锋"},
+        {"ts_code": "301236.SZ", "name": "软通动力", "tier": "elastic_20cm", "board_limit": 20.0, "purity": "high", "note": "鸿蒙生态+整合服务器整机业务"},
+        {"ts_code": "688629.SH", "name": "华丰科技", "tier": "elastic_20cm", "board_limit": 20.0, "purity": "high", "note": "昇腾超节点高速背板连接器主力供应商"},
+        {"ts_code": "000034.SZ", "name": "神州数码", "tier": "capacity_core", "board_limit": 10.0, "purity": "high", "note": "鲲鹏+昇腾整机核心合作伙伴，机构游资共振中军"},
+        {"ts_code": "600498.SH", "name": "烽火通信", "tier": "capacity_core", "board_limit": 10.0, "purity": "high", "note": "运营商AI服务器集采主力份额"}
+      ],
+      "blacklist": [
+        {"ts_code": "000628.SZ", "name": "高新发展", "reason": "收购华鲲振宇重大资产重组终止", "invalidated_at": "2024-04-19"}
+      ]
+    },
+    "domestic_ai_compute_hardware": {
+      "name": "国产AI算力芯片与液冷硬件",
+      "keywords": ["寒武纪", "海光DCU", "AIDI", "智算液冷", "高速铜缆", "光模块集采"],
+      "members": [
+        {"ts_code": "603019.SH", "name": "中科曙光", "tier": "capacity_core", "board_limit": 10.0, "purity": "high", "note": "国产算力基础设施与浸没式液冷中军"},
+        {"ts_code": "000977.SZ", "name": "浪潮信息", "tier": "capacity_core", "board_limit": 10.0, "purity": "high", "note": "AI服务器整机龙头"},
+        {"ts_code": "002837.SZ", "name": "英维克", "tier": "leader_10cm", "board_limit": 10.0, "purity": "high", "note": "算力机房全链条液冷标杆"},
+        {"ts_code": "688256.SH", "name": "寒武纪", "tier": "elastic_20cm", "board_limit": 20.0, "purity": "high", "note": "国产云端AI芯片核心标的"},
+        {"ts_code": "688041.SH", "name": "海光信息", "tier": "elastic_20cm", "board_limit": 20.0, "purity": "high", "note": "CPU+DCU通用国产算力中军"},
+        {"ts_code": "301018.SZ", "name": "申菱环境", "tier": "elastic_20cm", "board_limit": 20.0, "purity": "high", "note": "数据中心液冷温控20cm弹性标的"}
+      ],
+      "blacklist": []
+    }
+  }
+}
