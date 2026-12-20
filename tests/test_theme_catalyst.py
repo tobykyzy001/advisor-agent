@@ -2,6 +2,7 @@ import json
 import unittest
 from pathlib import Path
 
+from src.quantify.theme_catalyst.cli import merge_theme_registry
 from src.quantify.theme_catalyst.engine import (
     AuctionBar,
     CatalystEvent,
@@ -113,6 +114,77 @@ class TestThemeCatalystEngine(unittest.TestCase):
         bad_hist = HistoricalMemoryInput("000158.SZ", limit_up_days_ago=[0, 3])
         with self.assertRaises(ValueError):
             compute_memory_score(bad_hist, EngineConfig())
+
+    def test_overlay_registers_new_hot_theme(self) -> None:
+        """场景6：热点题材不在基础注册表时，可由工作区动态 overlay 入池并直接参与路由"""
+        base_registry = {
+            "version": "2026.12",
+            "themes": {
+                "base_theme": {
+                    "name": "基础题材",
+                    "keywords": ["基础"],
+                    "members": [],
+                    "blacklist": [],
+                }
+            },
+        }
+        overlay_registry = {
+            "version": "workspace-dynamic",
+            "themes": {
+                "edge_ai_physical_ai": {
+                    "name": "端侧AI与物理AI",
+                    "keywords": ["端侧AI", "物理AI"],
+                    "members": [
+                        {
+                            "ts_code": "000001.SZ",
+                            "name": "测试锚点",
+                            "tier": "leader_10cm",
+                            "board_limit": 10.0,
+                            "purity": "high",
+                        },
+                        {
+                            "ts_code": "300001.SZ",
+                            "name": "测试弹性",
+                            "tier": "elastic_20cm",
+                            "board_limit": 20.0,
+                            "purity": "high",
+                        },
+                    ],
+                    "blacklist": [],
+                }
+            },
+        }
+        merged = merge_theme_registry(base_registry, overlay_registry)
+        self.assertIn("base_theme", merged["themes"])
+        self.assertIn("edge_ai_physical_ai", merged["themes"])
+        self.assertNotIn("edge_ai_physical_ai", base_registry["themes"])
+
+        event = CatalystEvent(
+            theme_id="edge_ai_physical_ai",
+            catalyst_level="S",
+            pub_time="2026-12-21T08:10:00",
+            decision_time="2026-12-21T09:25:00",
+        )
+        histories = {
+            "000001.SZ": HistoricalMemoryInput("000001.SZ", limit_up_days_ago=[2], max_streak_250d=2),
+            "300001.SZ": HistoricalMemoryInput("300001.SZ", limit_up_days_ago=[30], max_streak_250d=2),
+        }
+        auctions = {
+            "000001.SZ": AuctionBar(
+                "000001.SZ", open_pct=10.0, auction_amt=9000, prev_day_amt=300000, bid_lock_ratio=2.0
+            ),
+            "300001.SZ": AuctionBar("300001.SZ", open_pct=4.5, auction_amt=30000, prev_day_amt=200000),
+        }
+        res = evaluate_auction_dispatch(
+            merged["themes"]["edge_ai_physical_ai"],
+            event,
+            histories,
+            auctions,
+            macro_sentiment_quantile=0.65,
+        )
+        self.assertEqual(res["action"], "TRIGGER_ENTRY")
+        self.assertEqual(res["anchors"][0]["ts_code"], "000001.SZ")
+        self.assertEqual([p["ts_code"] for p in res["picks"]], ["300001.SZ"])
 
 
 if __name__ == "__main__":

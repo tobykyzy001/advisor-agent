@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import sys
 from pathlib import Path
@@ -14,12 +15,34 @@ from .engine import (
 )
 
 
+def merge_theme_registry(
+    base_registry: dict, overlay_registry: dict | None = None
+) -> dict:
+    """合并基础题材注册表与工作区动态扩展；同名题材以 overlay 的完整定义为准。"""
+    merged = copy.deepcopy(base_registry)
+    if not overlay_registry:
+        return merged
+    overlay_themes = overlay_registry.get("themes", {})
+    if not isinstance(overlay_themes, dict):
+        raise TypeError("overlay_registry['themes'] must be an object")
+    themes = merged.setdefault("themes", {})
+    if not isinstance(themes, dict):
+        raise TypeError("base_registry['themes'] must be an object")
+    themes.update(copy.deepcopy(overlay_themes))
+    return merged
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Theme Catalyst 9:25 Auction Dispatcher")
     parser.add_argument(
         "--registry",
         default="skills/theme-catalyst/themes_registry.json",
         help="Path to themes_registry.json",
+    )
+    parser.add_argument(
+        "--overlay",
+        default=None,
+        help="工作区动态题材扩展 JSON；不存在时忽略，同名题材覆盖基础注册表",
     )
     parser.add_argument(
         "--input-json",
@@ -29,6 +52,11 @@ def main() -> int:
     args = parser.parse_args()
 
     registry_data = json.loads(Path(args.registry).read_text(encoding="utf-8"))
+    if args.overlay:
+        overlay_path = Path(args.overlay)
+        if overlay_path.is_file():
+            overlay_data = json.loads(overlay_path.read_text(encoding="utf-8"))
+            registry_data = merge_theme_registry(registry_data, overlay_data)
     raw_payload = (
         sys.stdin.read()
         if args.input_json == "-"
