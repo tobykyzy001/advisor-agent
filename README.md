@@ -63,7 +63,7 @@ pnpm exec dsh plugin --profile web add advisor-agent
 | `watchlist-manager` | 观察仓管理 | `action`（add/list/set/rm/check）、`code`（add/set/rm/check 必填）、`name`/`note`/`set_params`（可选）、`search`（list 搜索：关键字或 `--where KEY=VALUE`，可选） | ✅ |
 | `report-reading` | 研报阅读 | `entry`（研报入口：本地 .txt/.md/.html 路径或 http(s) 链接；PDF 需先转文本） | ✅ |
 | `bili-video-summary` | B站视频总结 | `video`（链接/BV号） | ✅ |
-| `theme-catalyst` | 题材催化 · 竞价联动 | `theme_id`、`catalyst_level`、`pub_time`、`decision_time`、`summary`（可选）、`macro_sentiment_quantile`（可选）、`histories_json` / `auctions_json` / `config_json`（可选）、`payload_file`（可选，优先直读） | ✅ |
+| `theme-catalyst` | 题材催化 · 竞价联动 | `date`（交易日，默认今天）、`focus`（关注/排除方向，可选）、`news`（新闻/公告/研报原文或链接，可选）、`data_file`（高级：已有完整竞价快照 JSON，可选）；题材与催化等级由助手检索热点后确认 | ✅ |
 
 ### 配置项
 

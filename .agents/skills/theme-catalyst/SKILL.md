@@ -26,5 +26,7 @@ python3 -m src.quantify.theme_catalyst.cli \
 
 ## 投研工具面板
 - 在 DSH 侧边栏打开「投研工具」，选择「题材催化 · 竞价联动」。
-- 可直接填写事件与 `histories_json` / `auctions_json`，也可在「已有 payload JSON 文件」中填写工作区内的快照文件路径（填写后优先直读该文件）。
+- 普通使用只需确认交易日（默认北京时间今天，改成历史日期即可回测），可选填写关注/排除方向、新闻/公告/研报原文或链接。
+- 面板不会要求用户先指定题材 ID 或手写历史/竞价 JSON：助手先检索公开热点与催化、核对精确发布时间、匹配 `themes_registry.json` 后确认题材与催化等级，再收集可核验的历史记忆和 9:25 竞价数据并组装 payload。
+- 「高级：已有完整竞价快照 JSON」仅用于已准备好 CLI payload 的场景；填写后直接运行该文件，忽略日期与检索字段。
 - 面板会在投递前把纯标准库引擎包与注册表预置到目标工作区 `scripts/theme_catalyst/`，再按确定性指令调用 `python -m scripts.theme_catalyst.cli`，不依赖目标工作区存在本仓库源码。
