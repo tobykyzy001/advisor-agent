@@ -942,3 +942,73 @@ console.log('scheduled-session claim idempotency ok')
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "scheduled-session claim idempotency ok" in proc.stdout
+
+
+def test_futures_focus_sort_and_scheduled_stage2_fallback_static() -> None:
+    ui = (ROOT / "lib/research-hub-ui.js").read_text(encoding="utf-8")
+    for snippet in (
+        "const absWeight = (item) => Math.abs(Number(item.exec_weight_pct ?? item.weight_pct ?? 0))",
+        "const absTarget = (item) => Math.abs(Number(item.target_weight_pct ?? 0))",
+        "const absComp = (item) => Math.abs(Number(item.composite ?? 0))",
+        "const isUrgent = (item) => /需调仓|换月|首建/.test(item.rebalance_action || '')",
+        "if (sortBy === 'weight') return absWeight(b) - absWeight(a) || absTarget(b) - absTarget(a) || absComp(b) - absComp(a)",
+        "Number(isUrgent(b)) - Number(isUrgent(a))\n        || Number(/三期共振强/.test(b.bucket || '')) - Number(/三期共振强/.test(a.bucket || ''))\n        || absWeight(b) - absWeight(a)\n        || absTarget(b) - absTarget(a)\n        || absComp(b) - absComp(a)",
+        "h('option', { value: 'weight' }, '排序：按仓位绝对值')",
+        ".slice().sort(conclusionOrder)",
+    ):
+        assert snippet in ui
+    client = (ROOT / "lib/client.js").read_text(encoding="utf-8")
+    assert "Stage 2 原早盘会话不可用，回退新建正式会话" in client
+    assert "sessionId = await submitInstruction(instruction, 'new', skill, values, { workspaceRoot })" in client
+    check = subprocess.run(
+        ["node", str(ROOT / "scripts/build_research_hub_client.mjs"), "--check"],
+        cwd=str(ROOT), capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert check.returncode == 0, check.stdout + check.stderr
+
+
+def test_settings_json_persists_across_instances_and_workspace_key_priority(tmp_path: Path) -> None:
+    script = r"""
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+const repo = process.argv[1]
+const configPath = process.argv[2]
+const mod = await import(pathToFileURL(`${repo}/src/index.js`).href)
+const host = {
+  get: () => ({ researchHubWorkspace: '', enabled: true }),
+  update: async () => { throw new Error('host schemastery unavailable') },
+}
+const first = mod.createPersistentSettingsScope({ researchHubWorkspace: '' }, host, { configPath })
+await first.update({ researchHubWorkspace: '/Users/zj/Coding/advisor' })
+assert.equal(first.get().researchHubWorkspace, '/Users/zj/Coding/advisor')
+assert.ok(existsSync(configPath))
+assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).researchHubWorkspace, '/Users/zj/Coding/advisor')
+const second = mod.createPersistentSettingsScope({ researchHubWorkspace: '' }, null, { configPath })
+assert.equal(second.get().researchHubWorkspace, '/Users/zj/Coding/advisor')
+console.log('settings persistence ok')
+"""
+    config_path = tmp_path / "config" / "settings.json"
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script, str(ROOT), str(config_path)],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "settings persistence ok" in proc.stdout
+
+    host = (ROOT / "src/index.js").read_text(encoding="utf-8")
+    for field in ("hasResearchHub", "hasMomentum", "hasFutures", "hasWatchlist"):
+        assert field in host
+    ui = (ROOT / "lib/research-hub-ui.js").read_text(encoding="utf-8")
+    assert "const WORKSPACE_KEY = 'advisor-agent.research-hub.workspace'" in ui
+    assert "const [workspaceRoot, setWorkspaceRoot] = useState(nowWorkspace)" in ui
+    assert "let root = savedWorkspace || cfg.researchHubWorkspace || ''" in ui
+    assert "hasResearchHub ? 5 : 0" in ui and "hasWatchlist ? 2 : 0" in ui and "score(item) > 0" in ui
+    assert "runtime.workspaces && runtime.workspaces.list" in ui
+    assert "typeof list.subscribe === 'function'" in ui
+    assert "localStorage.setItem(WORKSPACE_KEY, path)" in ui
+    boot_start = ui.index("const boot = async () =>")
+    boot_end = ui.index("void boot()", boot_start)
+    boot = ui[boot_start:boot_end]
+    assert boot.index("setWorkspaceRoot(root)") < boot.index("await loadState('', root, false, dryRun)")
+    assert "setWorkspaceRoot('')" in boot

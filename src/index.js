@@ -24,7 +24,8 @@
 
 import { createRequire } from 'node:module'
 import { spawn } from 'node:child_process'
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -245,6 +246,46 @@ function localSettingsScope(value) {
   }
 }
 
+export function defaultAdvisorConfigPath() {
+  return process.env.ADVISOR_AGENT_CONFIG_PATH
+    || join(homedir(), '.config', 'advisor-agent', 'settings.json')
+}
+
+export function createPersistentSettingsScope(initial = {}, hostSettings = null, options = {}) {
+  const configPath = options.configPath || defaultAdvisorConfigPath()
+  let disk = {}
+  try {
+    const parsed = JSON.parse(readFileSync(configPath, 'utf8'))
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) disk = parsed
+  } catch {}
+  let hostInitial = {}
+  try {
+    const value = hostSettings && typeof hostSettings.get === 'function' ? hostSettings.get() : null
+    if (value && typeof value === 'object' && !Array.isArray(value)) hostInitial = value
+  } catch {}
+  let current = publicConfig({ ...(initial || {}), ...hostInitial, ...disk })
+  const persist = () => {
+    mkdirSync(dirname(configPath), { recursive: true })
+    const temp = `${configPath}.${process.pid}.${Date.now()}.tmp`
+    writeFileSync(temp, JSON.stringify(current, null, 2), 'utf8')
+    renameSync(temp, configPath)
+  }
+  return {
+    get: () => publicConfig(current),
+    watch: (...args) => {
+      try { return hostSettings && typeof hostSettings.watch === 'function' ? hostSettings.watch(...args) : () => {} } catch { return () => {} }
+    },
+    update: async (patch = {}) => {
+      current = publicConfig({ ...current, ...(patch || {}) })
+      persist()
+      try {
+        if (hostSettings && typeof hostSettings.update === 'function') await hostSettings.update(patch)
+      } catch {}
+      return publicConfig(current)
+    },
+  }
+}
+
 export const Config = Schema
   ? Schema.object({
       enabled: Schema.boolean().default(true).description('启用投研工具入口（关闭后侧边栏不显示）'),
@@ -321,7 +362,7 @@ export function createConfigHandler(settings) {
       }
     }
     if (req.method === 'GET') {
-      jsonResponse(res, 200, settings.get())
+      jsonResponse(res, 200, publicConfig(settings.get()))
       return
     }
     if (req.method !== 'PATCH') {
@@ -330,7 +371,7 @@ export function createConfigHandler(settings) {
     }
     try {
       await settings.update(await readPatch(req))
-      jsonResponse(res, 200, settings.get())
+      jsonResponse(res, 200, publicConfig(settings.get()))
     } catch (error) {
       jsonResponse(res, 400, { error: error instanceof Error ? error.message : String(error) })
     }
@@ -862,6 +903,10 @@ export function createResearchHubProbeHandler() {
             hasThemeCatalyst: has('output/theme-catalyst'),
             hasQuotesStore: has('output/quotes-store'),
             hasPortfolio: has('output/portfolio'),
+            hasResearchHub: has('output/research-hub'),
+            hasMomentum: has('output/momentum'),
+            hasFutures: has('output/futures-signal'),
+            hasWatchlist: has('output/watchlist'),
           }
         })
       jsonResponse(res, 200, { items })
@@ -925,10 +970,16 @@ export function createResearchHubScheduledSessionHandler(settings, scheduler, lo
 function mount(ctx, config = {}) {
   const logger = ctx.logger ?? console
   const base = publicConfig(config)
-  const settings = ctx.settings?.register?.('advisor-agent', Config, {
-    base,
-    applies: 'live',
-  }) ?? localSettingsScope(base)
+  let hostSettings = null
+  try {
+    hostSettings = ctx.settings?.register?.('advisor-agent', Config, {
+      base,
+      applies: 'live',
+    }) ?? null
+  } catch {}
+  const settings = createPersistentSettingsScope(base, hostSettings, {
+    configPath: process.env.ADVISOR_AGENT_CONFIG_PATH || defaultAdvisorConfigPath(),
+  })
   let hubScheduler = null
   try {
     hubScheduler = createResearchHubScheduler({
