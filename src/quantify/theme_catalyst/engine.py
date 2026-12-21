@@ -90,6 +90,194 @@ def check_cooldown(hist: HistoricalMemoryInput, cfg: EngineConfig) -> tuple[bool
     return True, "COOLED"
 
 
+def _score_profile(member: dict, cfg: EngineConfig) -> dict | None:
+    """返回角色对应的打分权重和竞价舒适区间；未知角色不参与可买路由。"""
+    tier = member.get("tier")
+    purity_bonus_map = {"high": 0.15, "medium": 0.08, "low": 0.0}
+    purity_bonus = purity_bonus_map.get(member.get("purity", "medium"), 0.05)
+    if tier == "elastic_20cm":
+        return {
+            "tier": tier,
+            "memory_weight": 0.45,
+            "liquidity_weight": 0.40,
+            "purity_bonus": purity_bonus,
+            "open_range": cfg.elastic_20cm_open_range,
+            "rationale": "10cm锚点确认 -> 20cm弹性先锋右侧跟随",
+        }
+    if tier in ("capacity_core", "leader_10cm"):
+        return {
+            "tier": tier,
+            "memory_weight": 0.50,
+            "liquidity_weight": 0.35,
+            "purity_bonus": purity_bonus,
+            "open_range": cfg.core_10cm_open_range,
+            "rationale": (
+                "容量整机中军共振"
+                if tier == "capacity_core"
+                else "10cm高低切轮动先手"
+            ),
+        }
+    return None
+
+
+def _build_candidate_diagnostics(
+    active_members: list[dict],
+    auctions: dict[str, AuctionBar],
+    mem_scores: dict[str, float],
+    cooldown_map: dict[str, tuple[bool, str]],
+    cfg: EngineConfig,
+    anchor_confirmed: bool,
+) -> tuple[list[dict], dict[str, float], dict]:
+    """对池内每只非黑名单成员输出统一排序与逐阈值诊断。
+
+    诊断分独立于最终可买结论：即使无锚点、竞价未入舒适区或竞价量不足，
+    也保留可计算的风险分项和实际值，便于盘后复盘，不改变 `picks` 的买入语义。
+    """
+    diagnostics: list[dict] = []
+    raw_scores: dict[str, float] = {}
+    for order, member in enumerate(active_members):
+        code = member["ts_code"]
+        bar = auctions.get(code)
+        memory_score = mem_scores[code]
+        cooled, cool_msg = cooldown_map[code]
+        profile = _score_profile(member, cfg)
+        board_limit = member.get(
+            "board_limit",
+            20.0 if member.get("tier") == "elastic_20cm" else 10.0,
+        )
+
+        auc_ratio = None
+        vol_norm = None
+        raw_score = None
+        score_components = None
+        if bar is not None:
+            auc_ratio = bar.auction_amt / max(bar.prev_day_amt, 1.0)
+            vol_norm = min(auc_ratio / 0.15, 1.0)
+            if profile is not None:
+                raw_score = (
+                    profile["memory_weight"] * memory_score
+                    + profile["liquidity_weight"] * vol_norm
+                    + profile["purity_bonus"]
+                )
+                raw_scores[code] = raw_score
+                score_components = {
+                    "memory_contribution": round(
+                        profile["memory_weight"] * memory_score, 4
+                    ),
+                    "liquidity_contribution": round(
+                        profile["liquidity_weight"] * vol_norm, 4
+                    ),
+                    "purity_bonus": round(profile["purity_bonus"], 4),
+                    "auction_volume_normalized": round(vol_norm, 4),
+                }
+
+        lo, hi = profile["open_range"] if profile is not None else (None, None)
+        checks = {
+            "anchor_confirmed": {
+                "label": "10cm 锚点共识",
+                "passed": bool(anchor_confirmed),
+                "actual": bool(anchor_confirmed),
+                "threshold": "至少 1 只 leader_10cm 强封单或爆量高开",
+            },
+            "auction_data": {
+                "label": "竞价截面",
+                "passed": bar is not None,
+                "actual": "已取得" if bar is not None else "缺失",
+                "threshold": "必须有 09:25 竞价价量额",
+            },
+            "buyable": {
+                "label": "未近涨停可买",
+                "passed": (
+                    bar.open_pct < board_limit - 0.4 if bar is not None else None
+                ),
+                "actual": bar.open_pct if bar is not None else None,
+                "threshold": f"< {board_limit - 0.4:.2f}%",
+            },
+            "cooled": {
+                "label": "筹码冷却",
+                "passed": cooled,
+                "actual": cool_msg,
+                "threshold": "非刚见顶且换手未消化的套牢区",
+            },
+            "auction_volume": {
+                "label": "竞价量能",
+                "passed": (
+                    auc_ratio >= cfg.min_entry_auc_prev_ratio
+                    if auc_ratio is not None
+                    else None
+                ),
+                "actual": round(auc_ratio, 4) if auc_ratio is not None else None,
+                "threshold": f">= {cfg.min_entry_auc_prev_ratio:.2f}",
+            },
+            "open_in_comfort_range": {
+                "label": "竞价舒适区",
+                "passed": (
+                    lo <= bar.open_pct <= hi
+                    if bar is not None and profile is not None
+                    else (False if profile is None else None)
+                ),
+                "actual": bar.open_pct if bar is not None else None,
+                "threshold": (
+                    f"[{lo:.2f}%, {hi:.2f}%]" if profile is not None else "未知角色"
+                ),
+            },
+        }
+        blocking_reasons = [
+            key.upper() for key, check in checks.items() if check["passed"] is False
+        ]
+        stock_checks_passed = all(
+            check["passed"] is True
+            for key, check in checks.items()
+            if key != "anchor_confirmed"
+        )
+        diagnostics.append(
+            {
+                "ts_code": code,
+                "name": member["name"],
+                "tier": member.get("tier"),
+                "board_limit": board_limit,
+                "composite_score": round(raw_score, 4) if raw_score is not None else None,
+                "memory_score": memory_score,
+                "open_pct": bar.open_pct if bar is not None else None,
+                "auction_amt": bar.auction_amt if bar is not None else None,
+                "prev_day_amt": bar.prev_day_amt if bar is not None else None,
+                "auc_to_prev_ratio": (
+                    round(auc_ratio, 4) if auc_ratio is not None else None
+                ),
+                "score_components": score_components,
+                "role_rationale": (
+                    profile["rationale"] if profile is not None else "未知角色，未参与打分"
+                ),
+                "checks": checks,
+                "blocking_reasons": blocking_reasons,
+                "primary_blocking_reason": (
+                    blocking_reasons[0] if blocking_reasons else None
+                ),
+                "eligible_for_pick": bool(anchor_confirmed and stock_checks_passed),
+                "stock_filters_passed": stock_checks_passed,
+                "_sort_score": raw_score if raw_score is not None else -math.inf,
+                "_sort_order": order,
+            }
+        )
+
+    diagnostics.sort(key=lambda item: (-item["_sort_score"], item["_sort_order"]))
+    for rank, item in enumerate(diagnostics, start=1):
+        item["rank"] = rank
+        item.pop("_sort_score", None)
+        item.pop("_sort_order", None)
+
+    summary = {
+        "pool_size": len(active_members),
+        "diagnosed": len(diagnostics),
+        "eligible_for_pick": sum(1 for item in diagnostics if item["eligible_for_pick"]),
+        "stock_filters_passed": sum(
+            1 for item in diagnostics if item["stock_filters_passed"]
+        ),
+        "anchor_confirmed": bool(anchor_confirmed),
+    }
+    return diagnostics, raw_scores, summary
+
+
 def evaluate_auction_dispatch(
     theme_meta: dict,
     event: CatalystEvent,
@@ -104,7 +292,19 @@ def evaluate_auction_dispatch(
     # Step 1: 严格时间戳校验
     time_ok, time_msg = validate_no_lookahead(event)
     if not time_ok:
-        return {"action": "REJECTED_LOOKAHEAD", "reason": time_msg, "picks": []}
+        return {
+            "action": "REJECTED_LOOKAHEAD",
+            "reason": time_msg,
+            "picks": [],
+            "candidate_diagnostics": [],
+            "diagnostic_summary": {
+                "pool_size": 0,
+                "diagnosed": 0,
+                "eligible_for_pick": 0,
+                "stock_filters_passed": 0,
+                "anchor_confirmed": False,
+            },
+        }
 
     # Step 2: 宏观与市场情绪冰点门控
     lvl = event.catalyst_level.upper()
@@ -113,6 +313,14 @@ def evaluate_auction_dispatch(
             "action": "HOLD_OFF",
             "reason": f"市场情绪分位({macro_sentiment_quantile:.2f})低于门控线({cfg.macro_freeze_quantile})且非S级催化",
             "picks": [],
+            "candidate_diagnostics": [],
+            "diagnostic_summary": {
+                "pool_size": 0,
+                "diagnosed": 0,
+                "eligible_for_pick": 0,
+                "stock_filters_passed": 0,
+                "anchor_confirmed": False,
+            },
         }
 
     if lvl == "B":
@@ -120,6 +328,14 @@ def evaluate_auction_dispatch(
             "action": "WATCH_ONLY",
             "reason": "B级常规日程催化（预期内会议），竞价追高盈亏比偏低，仅观察分歧低吸",
             "picks": [],
+            "candidate_diagnostics": [],
+            "diagnostic_summary": {
+                "pool_size": 0,
+                "diagnosed": 0,
+                "eligible_for_pick": 0,
+                "stock_filters_passed": 0,
+                "anchor_confirmed": False,
+            },
         }
 
     # Step 3: 时点黑名单剔除
@@ -169,15 +385,24 @@ def evaluate_auction_dispatch(
             })
 
     if not confirmed_anchors:
+        diagnostics, _, diagnostic_summary = _build_candidate_diagnostics(
+            active_members, auctions, mem_scores, cooldown_map, cfg, False
+        )
         return {
             "action": "NO_ANCHOR_CONSENSUS",
             "reason": "10cm前排记忆龙头竞价既无强封单也无爆量高开，资金未形成做多共识",
             "anchors": [],
             "picks": [],
+            "candidate_diagnostics": diagnostics,
+            "diagnostic_summary": diagnostic_summary,
+            "config_snapshot": asdict(cfg),
         }
 
     # Step 6: 可交易跟随标的打分路由（剔除一字涨停不可买 + 剔除未冷却套牢标的）
-    purity_bonus_map = {"high": 0.15, "medium": 0.08, "low": 0.0}
+    diagnostics, raw_scores, diagnostic_summary = _build_candidate_diagnostics(
+        active_members, auctions, mem_scores, cooldown_map, cfg, True
+    )
+    diagnostics_by_code = {item["ts_code"]: item for item in diagnostics}
     candidates = []
     skipped_log = []
 
@@ -202,21 +427,17 @@ def evaluate_auction_dispatch(
             skipped_log.append({"ts_code": code, "reason": f"LOW_AUCTION_VOL({auc_ratio:.3f})"})
             continue
 
-        tier = m["tier"]
-        purity_bonus = purity_bonus_map.get(m.get("purity", "medium"), 0.05)
-        vol_norm = min(auc_ratio / 0.15, 1.0)
-
-        if tier == "elastic_20cm":
-            lo, hi = cfg.elastic_20cm_open_range
-            if lo <= bar.open_pct <= hi:
-                score = 0.45 * mem_scores[code] + 0.40 * vol_norm + purity_bonus
-                candidates.append((score, m, bar, auc_ratio, "10cm锚点确认 -> 20cm弹性先锋右侧跟随"))
-        elif tier in ("capacity_core", "leader_10cm"):
-            lo, hi = cfg.core_10cm_open_range
-            if lo <= bar.open_pct <= hi:
-                score = 0.50 * mem_scores[code] + 0.35 * vol_norm + purity_bonus
-                role_tag = "容量整机中军共振" if tier == "capacity_core" else "10cm高低切轮动先手"
-                candidates.append((score, m, bar, auc_ratio, role_tag))
+        diagnostic = diagnostics_by_code[code]
+        if diagnostic["eligible_for_pick"]:
+            candidates.append(
+                (
+                    raw_scores[code],
+                    m,
+                    bar,
+                    auc_ratio,
+                    diagnostic["role_rationale"],
+                )
+            )
 
     candidates.sort(key=lambda x: x[0], reverse=True)
     pos_scale = round(min(1.0, max(0.3, macro_sentiment_quantile + (0.2 if lvl == "S" else 0.0))), 2)
@@ -244,5 +465,7 @@ def evaluate_auction_dispatch(
         "anchors": confirmed_anchors,
         "picks": picks,
         "filtered_out": skipped_log,
+        "candidate_diagnostics": diagnostics,
+        "diagnostic_summary": diagnostic_summary,
         "config_snapshot": asdict(cfg),
     }

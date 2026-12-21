@@ -1,0 +1,339 @@
+{
+  "schema_version": 1,
+  "trade_date": "2026-12-21",
+  "captured_at": "2026-12-21T17:25:41+08:00",
+  "stage1": {
+    "schema_version": 1,
+    "stage": "stage1",
+    "trade_date": "2026-12-21",
+    "frozen_at": "2026-12-21T17:25:41+08:00",
+    "payload": {
+      "trade_date": "2026-12-21",
+      "event": {
+        "theme_id": "post_quantum_security",
+        "catalyst_level": "A",
+        "pub_time": "2026-12-19T01:04:06",
+        "decision_time": "2026-12-21T09:25:00",
+        "summary": "财联社2026-12-19 01:04:06报道：微软加入Linux基金会后量子密码学联盟PQCA，将关键产品和服务向混合密码技术过渡的目标时间从2029年底提前至2027年底；2027年初推出新的安全加密及后量子密码就绪计划，2027年1月下旬公布转型路线图。定级A：全球科技巨头给出提前两年的明确部署时间表，属产业级增量催化；未披露A股公司订单或采购落地，也不是密码算法被攻破或可复现实测突破，故不给S；并非例行会议预热，故高于B。A股成员多有PQC产品或试点，但该业务收入未单独披露，题材映射不等同于业绩兑现。"
+      },
+      "theme_meta": {
+        "name": "后量子密码与抗量子迁移",
+        "keywords": [
+          "后量子密码",
+          "抗量子密码",
+          "PQC迁移",
+          "ML-KEM",
+          "ML-DSA",
+          "商用密码",
+          "量子安全"
+        ],
+        "members": [
+          {
+            "ts_code": "003029.SZ",
+            "name": "吉大正元",
+            "tier": "leader_10cm",
+            "board_limit": 10.0,
+            "purity": "low",
+            "note": "10cm情绪角色：公司12月2日、12月7日异动公告均被媒体汇总为抗量子密码高热度、股价连续异动标的。基本面纯度低：公司12月7日公告明确截至目前没有抗量子密码方面收入并提示炒作回落风险；角色仅反映市场辨识度，不代表PQC业绩兑现。"
+          },
+          {
+            "ts_code": "603232.SH",
+            "name": "格尔软件",
+            "tier": "leader_10cm",
+            "board_limit": 10.0,
+            "purity": "medium",
+            "note": "2026年6月2日投资者关系记录：全线密码产品已初步具备抗量子能力，下一代数字信任基础设施NGPKI融合AIGIS-SIG/ENC等国产抗量子算法并兼容ML-KEM；抗量子项目已在银行、证券等行业立项并通过相关权威机构验收。华西证券12月6日周报称其当周5日4涨停，属10cm情绪龙头；PQC收入未单列。"
+          },
+          {
+            "ts_code": "688489.SH",
+            "name": "三未信安",
+            "tier": "elastic_20cm",
+            "board_limit": 20.0,
+            "purity": "high",
+            "note": "2026年半年报：2024年发布全系列抗量子密码产品并在多行业试点迁移，2025年XS200芯片实现支持RISC-V指令集的可重构抗量子密码算法引擎，产品支持ML-KEM、ML-DSA等算法；华西证券12月6日周报称其当周涨逾120%，为20cm弹性先锋。PQC收入未单独披露。"
+          },
+          {
+            "ts_code": "002268.SZ",
+            "name": "电科网安",
+            "tier": "capacity_core",
+            "board_limit": 10.0,
+            "purity": "medium",
+            "note": "2026年半年报摘要：以密码、网络安全、数据安全为三大主业，攻关抗量子密码实现技术，启动抗量子密码机等产品研制并编制抗量子密码迁移总体方案；量子信息、抗量子等新业务尚在布局培育期，未成为主营收入。10cm国资密码与网安容量中军。"
+          }
+        ],
+        "blacklist": []
+      },
+      "macro_sentiment_quantile": 0.55,
+      "config": {},
+      "histories": {
+        "003029.SZ": {
+          "ts_code": "003029.SZ",
+          "limit_up_days_ago": [
+            8,
+            12,
+            14,
+            15,
+            44,
+            45,
+            46,
+            47,
+            91
+          ],
+          "max_streak_250d": 4,
+          "days_since_spike_peak": 5,
+          "drawdown_from_peak": 0.2132,
+          "cum_turnover_since_peak": 1.2336
+        },
+        "603232.SH": {
+          "ts_code": "603232.SH",
+          "limit_up_days_ago": [
+            10,
+            11,
+            12,
+            13,
+            15,
+            50,
+            51,
+            60,
+            87,
+            98,
+            138,
+            144,
+            200,
+            228
+          ],
+          "max_streak_250d": 4,
+          "days_since_spike_peak": 5,
+          "drawdown_from_peak": 0.152,
+          "cum_turnover_since_peak": 1.4108
+        },
+        "688489.SH": {
+          "ts_code": "688489.SH",
+          "limit_up_days_ago": [
+            11,
+            12,
+            15
+          ],
+          "max_streak_250d": 2,
+          "days_since_spike_peak": 10,
+          "drawdown_from_peak": 0.0627,
+          "cum_turnover_since_peak": 1.1678
+        },
+        "002268.SZ": {
+          "ts_code": "002268.SZ",
+          "limit_up_days_ago": [
+            2,
+            8,
+            9,
+            10,
+            11,
+            12,
+            15,
+            117,
+            228,
+            237
+          ],
+          "max_streak_250d": 5,
+          "days_since_spike_peak": 0,
+          "drawdown_from_peak": 0.036,
+          "cum_turnover_since_peak": 0.2272
+        }
+      },
+      "market_context": {
+        "003029.SZ": {
+          "ts_code": "003029.SZ",
+          "trade_date": "20261218",
+          "prev_close": 21.52,
+          "prev_day_amt": 53279.7735,
+          "window_start": "20251209",
+          "window_end": "20261218",
+          "window_trading_days": 250,
+          "peak_date": "20261211",
+          "peak_price": 27.35,
+          "turnover_window_days": 6,
+          "peak_scope": "recent_60d_limit_up_wave",
+          "wave_start_days_ago": 15,
+          "sources": [
+            "tushare.daily",
+            "tushare.daily_basic"
+          ]
+        },
+        "603232.SH": {
+          "ts_code": "603232.SH",
+          "trade_date": "20261218",
+          "prev_close": 20.92,
+          "prev_day_amt": 114546.571,
+          "window_start": "20251209",
+          "window_end": "20261218",
+          "window_trading_days": 250,
+          "peak_date": "20261211",
+          "peak_price": 24.67,
+          "turnover_window_days": 6,
+          "peak_scope": "recent_60d_limit_up_wave",
+          "wave_start_days_ago": 15,
+          "sources": [
+            "tushare.daily",
+            "tushare.daily_basic"
+          ]
+        },
+        "688489.SH": {
+          "ts_code": "688489.SH",
+          "trade_date": "20261218",
+          "prev_close": 46.5,
+          "prev_day_amt": 71455.5699,
+          "window_start": "20251209",
+          "window_end": "20261218",
+          "window_trading_days": 250,
+          "peak_date": "20261204",
+          "peak_price": 49.61,
+          "turnover_window_days": 11,
+          "peak_scope": "recent_60d_limit_up_wave",
+          "wave_start_days_ago": 15,
+          "sources": [
+            "tushare.daily",
+            "tushare.daily_basic"
+          ]
+        },
+        "002268.SZ": {
+          "ts_code": "002268.SZ",
+          "trade_date": "20261218",
+          "prev_close": 27.57,
+          "prev_day_amt": 532780.0702,
+          "window_start": "20251209",
+          "window_end": "20261218",
+          "window_trading_days": 250,
+          "peak_date": "20261218",
+          "peak_price": 28.6,
+          "turnover_window_days": 1,
+          "peak_scope": "recent_60d_limit_up_wave",
+          "wave_start_days_ago": 15,
+          "sources": [
+            "tushare.daily",
+            "tushare.daily_basic"
+          ]
+        }
+      },
+      "sources": {
+        "plan": {
+          "declared_sources": [
+            {
+              "title": "旧投研工具 panel_payload.json",
+              "path": "/Users/zj/Coding/advisor/output/theme-catalyst/panel_payload.json"
+            },
+            {
+              "title": "工作区动态题材 overlay",
+              "theme_id": "post_quantum_security"
+            }
+          ],
+          "note": "盘前事件/成员沿用真实工作区产物；历史记忆按 Phase 2 涨停波段峰值口径重算"
+        },
+        "history": {
+          "provider": "tushare",
+          "apis": [
+            "trade_cal",
+            "daily",
+            "daily_basic"
+          ],
+          "window_start": "2025-06-29",
+          "window_end": "2026-12-21",
+          "point_in_time": "仅使用 2026-12-21 之前已收盘的数据；T-1 为窗口内最后交易日",
+          "units": {
+            "prev_day_amt": "万元（daily.amount 千元 / 10）",
+            "cum_turnover_since_peak": "倍（daily_basic.turnover_rate 百分数累加 / 100）"
+          },
+          "lot_rule": "pct_chg >= board_limit - 0.5 判涨停（主板 9.5%，科创/创业 19.5%）"
+        }
+      }
+    },
+    "payload_sha256": "c68b64991175096489a1f5f5815e74b4223ecb0045fc735302f7ee9cb5ca8f94"
+  },
+  "auction_snapshot": {
+    "schema_version": 1,
+    "trade_date": "2026-12-21",
+    "captured_at": "2026-12-21T17:25:41+08:00",
+    "stage1_payload_sha256": "c68b64991175096489a1f5f5815e74b4223ecb0045fc735302f7ee9cb5ca8f94",
+    "source": {
+      "replay": "legacy panel_payload + eastmoney first sample verified",
+      "semantic_time": "2026-12-21 09:25 集合竞价撮合结果",
+      "method": "沿用真实 overlay 的 post_quantum_security 四只成员及旧面板真实竞价截面；历史记忆按近60日涨停波段峰值口径重算。",
+      "bid_lock_ratio": "历史分时/旧面板无买一队列，四个样本均非一字封板锚点，固化0.0并显式标注缺口。"
+    },
+    "samples": {
+      "003029.SZ": {
+        "open_pct": 5.2,
+        "auction_amt": 1539.7464,
+        "prev_day_amt": 53279.77,
+        "bid_lock_ratio": 0.0,
+        "raw": {
+          "source": "legacy_panel_payload",
+          "auction": {
+            "open_pct": 5.2,
+            "auction_amt": 1539.7464,
+            "prev_day_amt": 53279.77,
+            "bid_lock_ratio": 0.0
+          }
+        }
+      },
+      "603232.SH": {
+        "open_pct": 4.59,
+        "auction_amt": 2825.3644,
+        "prev_day_amt": 114546.57,
+        "bid_lock_ratio": 0.0,
+        "raw": {
+          "source": "legacy_panel_payload",
+          "auction": {
+            "open_pct": 4.59,
+            "auction_amt": 2825.3644,
+            "prev_day_amt": 114546.57,
+            "bid_lock_ratio": 0.0
+          }
+        }
+      },
+      "688489.SH": {
+        "open_pct": 14.47,
+        "auction_amt": 3738.3908,
+        "prev_day_amt": 71455.57,
+        "bid_lock_ratio": 0.0,
+        "raw": {
+          "source": "legacy_panel_payload",
+          "auction": {
+            "open_pct": 14.47,
+            "auction_amt": 3738.3908,
+            "prev_day_amt": 71455.57,
+            "bid_lock_ratio": 0.0
+          }
+        }
+      },
+      "002268.SZ": {
+        "open_pct": 1.12,
+        "auction_amt": 17929.9068,
+        "prev_day_amt": 532780.07,
+        "bid_lock_ratio": 0.0,
+        "raw": {
+          "source": "legacy_panel_payload",
+          "auction": {
+            "open_pct": 1.12,
+            "auction_amt": 17929.9068,
+            "prev_day_amt": 532780.07,
+            "bid_lock_ratio": 0.0
+          }
+        }
+      }
+    }
+  },
+  "provenance": {
+    "title": "2026-12-21 后量子密码题材催化真实截面回放（对齐真实 overlay）",
+    "note": "成员池为真实工作区 output/theme-catalyst/themes_registry.overlay.json 的 post_quantum_security；竞价截面来自旧面板真实 payload。历史 T-1 与以前数据由公开日线重算。",
+    "sources": [
+      {
+        "title": "旧投研工具 panel_payload.json",
+        "path": "/Users/zj/Coding/advisor/output/theme-catalyst/panel_payload.json"
+      },
+      {
+        "title": "工作区动态题材 overlay",
+        "theme_id": "post_quantum_security"
+      }
+    ],
+    "generated_at": "2026-12-21T17:25:41+08:00"
+  }
+}

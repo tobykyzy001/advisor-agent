@@ -38,3 +38,11 @@ python3 -m src.quantify.theme_catalyst.cli \
 - 面板不会要求用户先指定题材 ID 或手写历史/竞价 JSON：助手先检索公开热点与催化、核对精确发布时间、匹配基础注册表与 overlay；不在池中的新热点先按上述标准入池到 overlay，再确认题材与催化等级，收集可核验的历史记忆和 9:25 竞价数据并组装 payload。
 - 「高级：已有完整竞价快照 JSON」仅用于已准备好 CLI payload 的场景；填写后直接运行该文件，忽略日期与检索字段。
 - 面板会在投递前把纯标准库引擎包与注册表预置到目标工作区 `scripts/theme_catalyst/`，再按确定性指令调用 `python -m scripts.theme_catalyst.cli`，不依赖目标工作区存在本仓库源码。
+
+## Research Hub 窗口与两阶段运行（Phase 1）
+- 侧边栏 **Research Hub** 是独立主面板；题材催化 Tab 直接消费宿主输出的运行快照，不再等 09:25 后才让 agent 从零跑完整链路。
+- 宿主定时：工作日 `08:00:00` 调 `python -m quantify.theme_catalyst.hub_cli stage1 --root WORKSPACE --date TRADE_DATE`，冻结 `output/research-hub/plans/TRADE_DATE.json`、T-1 及以前的日线/换手记忆、题材事件与参数哈希到 `runs/TRADE_DATE/stage1.json`。
+- 工作日 `09:25:02` 调 `... stage2`：只读并校验同一日 Stage 1，纯 Python 从腾讯实时盘口抓开盘价、集合竞价成交额与买一封单，写入 `auction_snapshot.json`、`result.json`、`status.json`。错过窗口不补跑，Stage 1 缺失/被改或竞价不完整时 fail-closed。
+- 盘前计划至少包含 `trade_date`、`event`（`theme_id/catalyst_level/pub_time/decision_time/summary`）、`theme_meta`（`name/members/blacklist`）、`macro_sentiment_quantile` 与可选 `config`。`pub_time` 仍须早于当日 09:15；新热点按上一节标准写入 overlay 后再固化到计划，不得在 Stage 2 临时换池。
+- 引擎在 `NO_ANCHOR_CONSENSUS` 等分支补充 `candidate_diagnostics`：对非黑名单全池成员按综合分排序，逐只给出 `checks`（锚点、竞价数据、可买性、冷却、量能、舒适区）的实际值/阈值/通过状态和 `blocking_reasons`。这些只是诊断，`picks=[]` 的空仓结论不变。
+- 面板「沙盒调参」用 `hub_cli sandbox --date ... --config-json ...` 只重算冻结快照副本，不覆盖基线；2026-12-21 后量子密码真实回放口径见 `docs/research_hub_phase1.md`。

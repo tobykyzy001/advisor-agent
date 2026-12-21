@@ -23,9 +23,13 @@
 //                  / 工作区 .env。仅存于宿主设置，不入仓库。
 
 import { createRequire } from 'node:module'
+import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import {
+  createResearchHubScheduler,
+} from './research-hub/scheduler.js'
 
 const require = createRequire(import.meta.url)
 
@@ -144,6 +148,17 @@ const THEME_CATALYST_REGISTRY_PATH = fileURLToPath(new URL('../.agents/skills/th
 // （feishen 方法论与 stock-valuation 方法论各自收拢到 scripts/ 下同名子目录，
 // 与技能指令中的引用路径一致）。
 export const PROVISION_ENDPOINT = '/plugins/advisor-agent/provision'
+export const RESEARCH_HUB_STATE_ENDPOINT = '/plugins/advisor-agent/research-hub/state'
+export const RESEARCH_HUB_REPLAY_ENDPOINT = '/plugins/advisor-agent/research-hub/replay'
+export const RESEARCH_HUB_SANDBOX_ENDPOINT = '/plugins/advisor-agent/research-hub/sandbox'
+export const RESEARCH_HUB_REFRESH_ENDPOINT = '/plugins/advisor-agent/research-hub/refresh'
+export const RESEARCH_HUB_LEDGER_ENDPOINT = '/plugins/advisor-agent/research-hub/ledger'
+export const RESEARCH_HUB_STAGE_ENDPOINT = '/plugins/advisor-agent/research-hub/stage'
+export const RESEARCH_HUB_IMPORT_LEGACY_ENDPOINT = '/plugins/advisor-agent/research-hub/import-legacy'
+export const RESEARCH_HUB_PROBE_ENDPOINT = '/plugins/advisor-agent/research-hub/probe-workspaces'
+const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url))
+const RESEARCH_HUB_FIXTURE_DIR = join(PLUGIN_ROOT, 'src', 'research-hub', 'replays')
+const RESEARCH_HUB_PYTHON = process.env.RESEARCH_HUB_PYTHON || 'python3'
 const PROVISION_ASSETS = new Map([
   ['scripts/init_workspace.py', ASSET_PATH],
   ['scripts/setup_runtime.py', SETUP_RUNTIME_PATH],
@@ -158,6 +173,15 @@ const PROVISION_ASSETS = new Map([
   ['scripts/theme_catalyst/__init__.py', join(THEME_CATALYST_PACKAGE_DIR, '__init__.py')],
   ['scripts/theme_catalyst/engine.py', join(THEME_CATALYST_PACKAGE_DIR, 'engine.py')],
   ['scripts/theme_catalyst/cli.py', join(THEME_CATALYST_PACKAGE_DIR, 'cli.py')],
+  ['scripts/theme_catalyst/hub_cli.py', join(THEME_CATALYST_PACKAGE_DIR, 'hub_cli.py')],
+  ['scripts/theme_catalyst/hub_runtime.py', join(THEME_CATALYST_PACKAGE_DIR, 'hub_runtime.py')],
+  ['scripts/theme_catalyst/data_sources.py', join(THEME_CATALYST_PACKAGE_DIR, 'data_sources.py')],
+  ['scripts/research_hub/__init__.py', join(THEME_CATALYST_PACKAGE_DIR, '..', 'research_hub', '__init__.py')],
+  ['scripts/research_hub/common.py', join(THEME_CATALYST_PACKAGE_DIR, '..', 'research_hub', 'common.py')],
+  ['scripts/research_hub/momentum_adapter.py', join(THEME_CATALYST_PACKAGE_DIR, '..', 'research_hub', 'momentum_adapter.py')],
+  ['scripts/research_hub/futures_adapter.py', join(THEME_CATALYST_PACKAGE_DIR, '..', 'research_hub', 'futures_adapter.py')],
+  ['scripts/research_hub/ledger_store.py', join(THEME_CATALYST_PACKAGE_DIR, '..', 'research_hub', 'ledger_store.py')],
+  ['scripts/research_hub/state.py', join(THEME_CATALYST_PACKAGE_DIR, '..', 'research_hub', 'state.py')],
   ['scripts/theme_catalyst/themes_registry.json', THEME_CATALYST_REGISTRY_PATH],
   ['scripts/theme_catalyst/SKILL.md', THEME_CATALYST_SKILL_PATH],
   // ETF 目录是用户可补录的运行时资产，缺失才初始化，不能随每次投递覆盖。
@@ -188,6 +212,7 @@ const defaults = Object.freeze({
   enabledSkills: DEFAULT_ENABLED_SKILLS,
   defaultTarget: 'new',
   tushareToken: '',
+  researchHubWorkspace: '',
 })
 
 function publicConfig(config = {}) {
@@ -203,6 +228,9 @@ function publicConfig(config = {}) {
     })(),
     defaultTarget: config.defaultTarget === 'current' ? 'current' : 'new',
     tushareToken: typeof config.tushareToken === 'string' ? config.tushareToken : '',
+    researchHubWorkspace: typeof config.researchHubWorkspace === 'string'
+      ? config.researchHubWorkspace
+      : '',
   }
 }
 
@@ -228,6 +256,8 @@ export const Config = Schema
       tushareToken: Schema.string().default('')
         .description('tushare pro token：配置后随工具指令以 --token 参数传给 fetch_quotes.py；'
           + '留空回退环境变量 TUSHARE_TOKEN / 工作区 .env'),
+      researchHubWorkspace: Schema.string().default('')
+        .description('Research Hub 定时任务写入的工作区绝对路径；首次打开窗口会自动绑定当前工作区'),
     }).description('投研工具：以表单化方式调用投顾技能（个股估值等）')
   : null
 
@@ -440,6 +470,396 @@ export function createProvisionHandler(logger = console) {
   }
 }
 
+// ── Research Hub：本地 API、Python 调用与调度状态装饰 ─────────────────────────
+
+function localRequestAllowed(req, res) {
+  if (!isLoopback(req.socket?.remoteAddress)) {
+    jsonResponse(res, 403, { error: 'local access only' })
+    return false
+  }
+  const origin = req.headers?.origin
+  if (origin) {
+    let originHost
+    try { originHost = new URL(origin).host } catch {}
+    if (!originHost || originHost !== req.headers.host) {
+      jsonResponse(res, 403, { error: 'origin mismatch' })
+      return false
+    }
+  }
+  return true
+}
+
+function resolveWorkspaceRoot(value) {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('workspaceRoot is required')
+  if (!isAbsolute(value)) throw new Error('workspaceRoot must be an absolute path')
+  let root
+  try {
+    root = realpathSync(value.trim())
+  } catch {
+    throw new Error(`workspaceRoot not accessible: ${value}`)
+  }
+  if (!statSync(root).isDirectory()) throw new Error(`workspaceRoot is not a directory: ${value}`)
+  return root
+}
+
+function runResearchHubCli(workspaceRoot, args, logger = console, timeoutMs = 45000, tushareToken = '') {
+  return new Promise((resolve, reject) => {
+    const env = {
+      ...process.env,
+      PYTHONPATH: [join(PLUGIN_ROOT, 'src'), process.env.PYTHONPATH].filter(Boolean).join(process.platform === 'win32' ? ';' : ':'),
+      PYTHONIOENCODING: 'utf-8',
+    }
+    if (typeof tushareToken === 'string' && tushareToken.trim()) {
+      env.TUSHARE_TOKEN = tushareToken.trim()
+    }
+    const child = spawn(RESEARCH_HUB_PYTHON, ['-m', 'quantify.theme_catalyst.hub_cli', ...args], {
+      cwd: workspaceRoot,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    const timeout = setTimeout(() => {
+      timedOut = true
+      child.kill('SIGTERM')
+      setTimeout(() => child.kill('SIGKILL'), 2000).unref?.()
+    }, timeoutMs)
+    timeout.unref?.()
+    child.stdout.on('data', (chunk) => { stdout += chunk.toString('utf8') })
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8') })
+    child.once('error', (error) => {
+      clearTimeout(timeout)
+      reject(error)
+    })
+    child.once('close', (code) => {
+      clearTimeout(timeout)
+      if (timedOut) {
+        reject(new Error('Research Hub Python 子进程超时'))
+        return
+      }
+      if (code !== 0) {
+        let detail = stderr.trim()
+        try {
+          const parsed = JSON.parse(stderr.trim().split('\n').at(-1) || '{}')
+          detail = parsed.error || detail
+        } catch {}
+        logger.error?.(`[research-hub] Python 退出码 ${code}: ${detail.slice(-600)}`)
+        reject(new Error(detail || `Research Hub Python 退出码 ${code}`))
+        return
+      }
+      try {
+        resolve(JSON.parse(stdout))
+      } catch (error) {
+        reject(new Error(`Research Hub Python 输出不是 JSON：${error instanceof Error ? error.message : error}`))
+      }
+    })
+  })
+}
+
+function stageTargetDate(tradeDate, stage) {
+  const [year, month, day] = tradeDate.split('-').map(Number)
+  const [hour, minute, second] = (stage === 'stage1' ? '08:00:00' : '09:25:02').split(':').map(Number)
+  return new Date(Date.UTC(year, month - 1, day, hour - 8, minute, second))
+}
+
+function decorateResearchHubState(state, settings, scheduler) {
+  const config = publicConfig(settings.get())
+  const schedulerStatus = scheduler ? scheduler.getStatus() : null
+  state.scheduler = {
+    ...(schedulerStatus || {
+      timezone: 'Asia/Shanghai',
+      startedAt: null,
+      next: { stage1: null, stage2: null, momentum_intraday: null, daily_close_sync: null },
+      running: {},
+      lastRuns: {},
+    }),
+    workspaceRoot: config.researchHubWorkspace || process.cwd(),
+    workspaceBound: Boolean(config.researchHubWorkspace),
+    python: RESEARCH_HUB_PYTHON,
+    enabled: Boolean(scheduler),
+  }
+  const active = state.active
+  const selected = state.selected_date
+  if (!active || !selected || typeof selected !== 'string') return state
+  if (!active.status) active.status = {}
+  if (!active.status.stages) active.status.stages = {}
+  const stages = active.status.stages
+  for (const stage of ['stage1', 'stage2']) {
+    const label = stage === 'stage1' ? '08:00 冻结' : '09:25:02 竞价'
+    const current = stages[stage]
+    if (current && ['done', 'error'].includes(current.state)) continue
+    const scheduled = stageTargetDate(selected, stage)
+    const last = schedulerStatus?.lastRuns?.[stage]
+    if (last && last.tradeDate === selected && last.ok === false) {
+      stages[stage] = {
+        state: 'error',
+        at: last.finishedAt || last.startedAt,
+        label,
+        detail: last.error || '定时任务失败',
+      }
+    } else if (scheduled.getTime() < Date.now()) {
+      stages[stage] = {
+        state: 'missed',
+        at: scheduled.toISOString(),
+        label,
+        detail: '到点未产出（宿主未运行、未绑定工作区或任务失败）',
+      }
+    } else {
+      stages[stage] = {
+        state: 'pending',
+        at: scheduled.toISOString(),
+        label,
+        detail: stage === 'stage1' ? `等待 ${selected} 08:00:00 冻结` : `等待 ${selected} 09:25:02 抓竞价`,
+      }
+    }
+  }
+  return state
+}
+
+function hubWorkspaceFromRequest(req, body, settings) {
+  if (body && body.workspaceRoot !== undefined) return resolveWorkspaceRoot(body.workspaceRoot)
+  let fromQuery = ''
+  try {
+    fromQuery = new URL(req.url || '/', 'http://localhost').searchParams.get('workspaceRoot') || ''
+  } catch {}
+  if (fromQuery) return resolveWorkspaceRoot(fromQuery)
+  return resolveWorkspaceRoot(String(publicConfig(settings.get()).researchHubWorkspace || process.cwd()))
+}
+
+export function createResearchHubStateHandler(settings, scheduler, logger = console) {
+  return async (req, res) => {
+    if (!localRequestAllowed(req, res)) return
+    if (req.method !== 'GET') {
+      jsonResponse(res, 405, { error: 'method not allowed' })
+      return
+    }
+    try {
+      const url = new URL(req.url || '/', 'http://localhost')
+      const date = url.searchParams.get('date') || null
+      if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('date 格式应为 YYYY-MM-DD')
+      const workspaceRoot = hubWorkspaceFromRequest(req, null, settings)
+      const args = ['state', '--root', workspaceRoot, '--fixture-dir', RESEARCH_HUB_FIXTURE_DIR]
+      if (date) args.push('--date', date)
+      if (url.searchParams.get('replay') === '1') args.push('--replay')
+      if (url.searchParams.get('dryRun') === '1') args.push('--dryrun')
+      const token = publicConfig(settings.get()).tushareToken
+      const state = await runResearchHubCli(workspaceRoot, args, logger, 90000, token)
+      jsonResponse(res, 200, decorateResearchHubState(state, settings, scheduler))
+    } catch (error) {
+      jsonResponse(res, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+}
+
+export function createResearchHubReplayHandler(settings, logger = console) {
+  return async (req, res) => {
+    if (!localRequestAllowed(req, res)) return
+    if (req.method !== 'POST') {
+      jsonResponse(res, 405, { error: 'method not allowed' })
+      return
+    }
+    try {
+      const body = await readJsonBody(req)
+      const workspaceRoot = resolveWorkspaceRoot(body.workspaceRoot)
+      const date = typeof body.date === 'string' ? body.date : ''
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('date 格式应为 YYYY-MM-DD')
+      const fixture = join(RESEARCH_HUB_FIXTURE_DIR, `${date}.json`)
+      let fixtureStat
+      try { fixtureStat = statSync(fixture) } catch { fixtureStat = null }
+      if (!fixtureStat || !fixtureStat.isFile()) throw new Error(`没有 ${date} 的内置真实回放夹具`)
+      const result = await runResearchHubCli(workspaceRoot, [
+        'replay', '--root', workspaceRoot, '--fixture', fixture, ...(body.force === true ? ['--force'] : []),
+      ], logger, 30000, publicConfig(settings.get()).tushareToken)
+      jsonResponse(res, 200, { ...result, workspaceRoot })
+    } catch (error) {
+      jsonResponse(res, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+}
+
+export function createResearchHubSandboxHandler(settings, logger = console) {
+  return async (req, res) => {
+    if (!localRequestAllowed(req, res)) return
+    if (req.method !== 'POST') {
+      jsonResponse(res, 405, { error: 'method not allowed' })
+      return
+    }
+    try {
+      const body = await readJsonBody(req)
+      const workspaceRoot = resolveWorkspaceRoot(body.workspaceRoot)
+      const date = typeof body.date === 'string' ? body.date : ''
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('date 格式应为 YYYY-MM-DD')
+      const config = body.config && typeof body.config === 'object' && !Array.isArray(body.config)
+        ? body.config
+        : {}
+      const configJson = JSON.stringify(config)
+      if (configJson.length > 3500) throw new Error('沙盒参数过大')
+      const tab = ['theme', 'momentum', 'futures'].includes(body.tab) ? body.tab : 'theme'
+      const result = await runResearchHubCli(workspaceRoot, [
+        'sandbox', '--root', workspaceRoot, '--date', date, '--tab', tab, '--config-json', configJson,
+        ...(body.dryRun === true ? ['--dryrun'] : []),
+      ], logger, 120000, publicConfig(settings.get()).tushareToken)
+      jsonResponse(res, 200, { ...result, workspaceRoot })
+    } catch (error) {
+      jsonResponse(res, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+}
+
+export function createResearchHubRefreshHandler(settings, logger = console) {
+  return async (req, res) => {
+    if (!localRequestAllowed(req, res)) return
+    if (req.method !== 'POST') {
+      jsonResponse(res, 405, { error: 'method not allowed' })
+      return
+    }
+    try {
+      const body = await readJsonBody(req)
+      const workspaceRoot = resolveWorkspaceRoot(body.workspaceRoot)
+      const target = body.target
+      if (!['momentum', 'futures', 'ledger'].includes(target)) {
+        throw new Error('refresh target 仅支持 momentum / futures / ledger')
+      }
+      const args = ['refresh', '--root', workspaceRoot, '--target', target]
+      if (body.fetchRemote === true && body.dryRun !== true) args.push('--fetch-remote')
+      if (body.dryRun === true) args.push('--dryrun')
+      const result = await runResearchHubCli(
+        workspaceRoot, args, logger, 120000, publicConfig(settings.get()).tushareToken,
+      )
+      jsonResponse(res, 200, { ...result, workspaceRoot })
+    } catch (error) {
+      jsonResponse(res, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+}
+
+export function createResearchHubLedgerHandler(logger = console) {
+  return async (req, res) => {
+    if (!localRequestAllowed(req, res)) return
+    if (req.method !== 'POST') {
+      jsonResponse(res, 405, { error: 'method not allowed' })
+      return
+    }
+    try {
+      const body = await readJsonBody(req)
+      const workspaceRoot = resolveWorkspaceRoot(body.workspaceRoot)
+      const action = body.action
+      if (!['record_fill', 'void_fill', 'update_meta', 'clear_dryrun'].includes(action)) {
+        throw new Error('ledger action 仅支持 record_fill / void_fill / update_meta / clear_dryrun')
+      }
+      let payload = body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
+        ? body.payload
+        : Object.fromEntries(Object.entries(body).filter(([key]) => !['workspaceRoot', 'action', 'payload'].includes(key)))
+      const payloadJson = JSON.stringify(payload)
+      if (payloadJson.length > 3500) throw new Error('账本请求体过大')
+      const result = await runResearchHubCli(workspaceRoot, [
+        'ledger', '--root', workspaceRoot, '--action', action, '--payload-json', payloadJson,
+        ...(body.dryRun === true ? ['--dryrun'] : []),
+      ], logger, 45000)
+      jsonResponse(res, 200, { ...result, workspaceRoot })
+    } catch (error) {
+      jsonResponse(res, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+}
+
+export function createResearchHubStageHandler(settings, logger = console) {
+  return async (req, res) => {
+    if (!localRequestAllowed(req, res)) return
+    if (req.method !== 'POST') {
+      jsonResponse(res, 405, { error: 'method not allowed' })
+      return
+    }
+    try {
+      const body = await readJsonBody(req)
+      const workspaceRoot = resolveWorkspaceRoot(body.workspaceRoot)
+      const date = typeof body.date === 'string' ? body.date : ''
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('date 格式应为 YYYY-MM-DD')
+      const stage = body.stage
+      if (!['stage1', 'stage2', 'stage2_backfill'].includes(stage)) {
+        throw new Error('stage 仅支持 stage1 / stage2 / stage2_backfill')
+      }
+      const args = stage === 'stage1'
+        ? ['stage1', '--root', workspaceRoot, '--date', date]
+        : stage === 'stage2'
+          ? ['stage2', '--root', workspaceRoot, '--date', date]
+          : ['stage2', '--root', workspaceRoot, '--date', date, '--backfill']
+      if (body.dryRun === true) args.push('--dryrun')
+      const result = await runResearchHubCli(
+        workspaceRoot, args, logger, 150000, publicConfig(settings.get()).tushareToken,
+      )
+      jsonResponse(res, 200, { ...result, workspaceRoot })
+    } catch (error) {
+      jsonResponse(res, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+}
+
+export function createResearchHubImportLegacyHandler(settings, logger = console) {
+  return async (req, res) => {
+    if (!localRequestAllowed(req, res)) return
+    if (req.method !== 'POST') {
+      jsonResponse(res, 405, { error: 'method not allowed' })
+      return
+    }
+    try {
+      const body = await readJsonBody(req)
+      const workspaceRoot = resolveWorkspaceRoot(body.workspaceRoot)
+      const args = ['import-legacy', '--root', workspaceRoot]
+      if (typeof body.date === 'string' && body.date) args.push('--date', body.date)
+      const result = await runResearchHubCli(
+        workspaceRoot, args, logger, 30000, publicConfig(settings.get()).tushareToken,
+      )
+      jsonResponse(res, 200, { ...result, workspaceRoot })
+    } catch (error) {
+      jsonResponse(res, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+}
+
+export function createResearchHubProbeHandler() {
+  return async (req, res) => {
+    if (!localRequestAllowed(req, res)) return
+    if (req.method !== 'POST') {
+      jsonResponse(res, 405, { error: 'method not allowed' })
+      return
+    }
+    try {
+      const body = await readJsonBody(req)
+      const paths = Array.isArray(body.paths) ? body.paths.slice(0, 100) : []
+      const items = paths
+        .filter((value) => typeof value === 'string' && isAbsolute(value))
+        .map((value) => {
+          let exists = false
+          let isDirectory = false
+          try {
+            const st = statSync(value)
+            exists = true
+            isDirectory = st.isDirectory()
+          } catch {}
+          const has = (rel) => {
+            if (!isDirectory) return false
+            try { return statSync(join(value, rel)).isDirectory() } catch { return false }
+          }
+          return {
+            path: value,
+            exists,
+            isDirectory,
+            hasOutput: has('output'),
+            hasThemeCatalyst: has('output/theme-catalyst'),
+            hasQuotesStore: has('output/quotes-store'),
+            hasPortfolio: has('output/portfolio'),
+          }
+        })
+      jsonResponse(res, 200, { items })
+    } catch (error) {
+      jsonResponse(res, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+}
+
 function mount(ctx, config = {}) {
   const logger = ctx.logger ?? console
   const base = publicConfig(config)
@@ -447,6 +867,19 @@ function mount(ctx, config = {}) {
     base,
     applies: 'live',
   }) ?? localSettingsScope(base)
+  let hubScheduler = null
+  try {
+    hubScheduler = createResearchHubScheduler({
+      logger,
+      pluginRoot: PLUGIN_ROOT,
+      python: RESEARCH_HUB_PYTHON,
+      getWorkspaceRoot: () => publicConfig(settings.get()).researchHubWorkspace,
+      getTushareToken: () => publicConfig(settings.get()).tushareToken,
+    })
+    hubScheduler.start()
+  } catch (error) {
+    logger.error?.(`advisor-agent: Research Hub 定时器启动失败：${error instanceof Error ? error.message : error}`)
+  }
 
   if (typeof ctx.inject === 'function') {
     // 在 webServer 语境下挂本地 /config 端点（进回环校验）。
@@ -600,12 +1033,76 @@ function mount(ctx, config = {}) {
         }),
         'advisor-agent: provision endpoint',
       )
+      httpCtx.effect(
+        () => httpCtx.webServer.register({
+          kind: 'exact',
+          path: RESEARCH_HUB_STATE_ENDPOINT,
+          handler: createResearchHubStateHandler(settings, hubScheduler, logger),
+        }),
+        'advisor-agent: research hub state endpoint',
+      )
+      httpCtx.effect(
+        () => httpCtx.webServer.register({
+          kind: 'exact',
+          path: RESEARCH_HUB_REPLAY_ENDPOINT,
+          handler: createResearchHubReplayHandler(settings, logger),
+        }),
+        'advisor-agent: research hub replay endpoint',
+      )
+      httpCtx.effect(
+        () => httpCtx.webServer.register({
+          kind: 'exact',
+          path: RESEARCH_HUB_SANDBOX_ENDPOINT,
+          handler: createResearchHubSandboxHandler(settings, logger),
+        }),
+        'advisor-agent: research hub sandbox endpoint',
+      )
+      httpCtx.effect(
+        () => httpCtx.webServer.register({
+          kind: 'exact',
+          path: RESEARCH_HUB_REFRESH_ENDPOINT,
+          handler: createResearchHubRefreshHandler(settings, logger),
+        }),
+        'advisor-agent: research hub refresh endpoint',
+      )
+      httpCtx.effect(
+        () => httpCtx.webServer.register({
+          kind: 'exact',
+          path: RESEARCH_HUB_LEDGER_ENDPOINT,
+          handler: createResearchHubLedgerHandler(logger),
+        }),
+        'advisor-agent: research hub ledger endpoint',
+      )
+      httpCtx.effect(
+        () => httpCtx.webServer.register({
+          kind: 'exact',
+          path: RESEARCH_HUB_STAGE_ENDPOINT,
+          handler: createResearchHubStageHandler(settings, logger),
+        }),
+        'advisor-agent: research hub stage endpoint',
+      )
+      httpCtx.effect(
+        () => httpCtx.webServer.register({
+          kind: 'exact',
+          path: RESEARCH_HUB_IMPORT_LEGACY_ENDPOINT,
+          handler: createResearchHubImportLegacyHandler(settings, logger),
+        }),
+        'advisor-agent: research hub import legacy endpoint',
+      )
+      httpCtx.effect(
+        () => httpCtx.webServer.register({
+          kind: 'exact',
+          path: RESEARCH_HUB_PROBE_ENDPOINT,
+          handler: createResearchHubProbeHandler(),
+        }),
+        'advisor-agent: research hub workspace probe endpoint',
+      )
     })
   } else {
     logger.warn?.('advisor-agent: no ctx.inject, config endpoint not mounted')
   }
 
-  ctx.effect(() => () => {})
+  ctx.effect(() => () => { hubScheduler?.stop() })
 }
 
 export function apply(ctx, config = {}) {

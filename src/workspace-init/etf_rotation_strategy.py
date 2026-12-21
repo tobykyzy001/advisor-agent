@@ -209,15 +209,20 @@ def load_pool(path: Path) -> list[PoolItem]:
 
 def _mk(cur: dict[str, str]) -> PoolItem:
     code = cur.get("ts_code", "").strip().upper()
-    for jq_suffix, ts_suffix in ((".XSHG", ".SH"), (".XSHE", ".SZ")):
-        if code.endswith(jq_suffix):
-            code = code[: -len(jq_suffix)] + ts_suffix
-            break
+    code = _normalize_code(code)
     return PoolItem(
         ts_code=code,
         name=cur.get("name", "").strip(),
         note=cur.get("note", "").strip(),
     )
+
+
+def _normalize_code(code: str) -> str:
+    value = str(code or "").strip().upper()
+    for jq_suffix, ts_suffix in ((".XSHG", ".SH"), (".XSHE", ".SZ")):
+        if value.endswith(jq_suffix):
+            return value[: -len(jq_suffix)] + ts_suffix
+    return value
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -532,7 +537,9 @@ def _plan(pool_path: Path, store_dir: Path, history_min: int) -> int:
 
 
 def _run(pool_path: Path, state_path: Path | None, p: StrategyParams,
-         out_dir: Path, write_state: bool = True, store_dir: Path = Path("output/quotes-store")) -> int:
+         out_dir: Path, write_state: bool = True,
+         store_dir: Path = Path("output/quotes-store"),
+         json_path: Path | None = None) -> int:
     try:
         items = load_pool(pool_path)
     except FileNotFoundError as e:
@@ -761,6 +768,106 @@ def _run(pool_path: Path, state_path: Path | None, p: StrategyParams,
         "cash_pct": round(max(0.0, 1.0 - equity_pct), 4),
         "positions": new_positions,
     }
+
+    removed_details: list[dict] = []
+    for code in removed:
+        d = dm.get(code)
+        if no_signal:
+            why = "数据覆盖率不足 fail-closed，按数据关规则处理"
+        elif d is None:
+            why = "不在本期 ETF 池（已移出清单或库内无数据）"
+        elif not d.qualified:
+            why = "过滤不合格：" + "；".join(d.filter_reasons)
+        else:
+            why = f"合格榜第 {d.rank} 名，跌出前 {buffer} 名缓冲"
+        removed_details.append({
+            "ts_code": code,
+            "name": d.name if d else "",
+            "rank": d.rank if d else 0,
+            "reason": why,
+        })
+    defensive_code = _normalize_code(p.defensive_code)
+    held_qdii_warnings = [
+        f"{code}（{dm[code].name or code}）实盘溢价需人工核验，>2% 建议暂缓"
+        for code in target if dm.get(code) and dm[code].qdii
+    ]
+    snapshot_decisions: list[dict] = []
+    for d in sorted(decisions, key=lambda item: (-item.score, item.ts_code)):
+        row = d.to_dict()
+        in_current = d.ts_code in current
+        in_target = d.ts_code in set(target)
+        if in_current and not in_target:
+            action_tag = "zero_out"
+        elif in_target and not in_current:
+            action_tag = "NEW_ENTRY"
+        elif in_target:
+            action_tag = "KEEP"
+        elif d.qualified:
+            action_tag = "WATCH"
+        else:
+            action_tag = "FILTERED"
+        row.update({
+            "in_current": in_current,
+            "in_target": in_target,
+            "target_weight": weight if in_target else 0.0,
+            "action_tag": action_tag,
+            "note": next((it.note for it in items if it.ts_code == d.ts_code), ""),
+        })
+        snapshot_decisions.append(row)
+    snapshot = {
+        "schema_version": 1,
+        "strategy": "etf_rotation",
+        "as_of": signal_date,
+        "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "signal": signal,
+        "coverage": round(coverage, 4),
+        "rt_bar_count": len(rt_codes),
+        "rt_codes": rt_codes,
+        "pool_size": total,
+        "prev_rebalance_date": str(state.get("as_of") or ""),
+        "params": {
+            "k": p.k,
+            "buffer": buffer,
+            "buffer_ratio": p.buffer_ratio,
+            "win_slope": p.win_slope,
+            "r2_min": p.r2_min,
+            "loss_limit": p.loss_limit,
+            "defensive_code": defensive_code,
+            "coverage_min": p.coverage_min,
+            "history_min": p.history_min,
+            "score_min": p.score_min,
+            "score_max": p.score_max,
+            "annual_days": p.annual_days,
+        },
+        "defensive": {
+            "ts_code": defensive_code,
+            "name": "银华日利货币ETF" if defensive_code == "511880.SH" else defensive_code,
+            "slots": n_def,
+            "weight": round(n_def * weight, 6),
+            "raw_code": p.defensive_code,
+        },
+        "equity_pct": round(equity_pct, 4),
+        "cash_pct": round(max(0.0, 1.0 - equity_pct), 4),
+        "current_holdings": sorted(current),
+        "target_holdings": list(target),
+        "added": added,
+        "removed": removed_details,
+        "kept": sorted(current & set(target)),
+        "held_qdii_warnings": held_qdii_warnings,
+        "qdii_warnings": held_qdii_warnings,
+        "diff": {
+            "kept": sorted(current & set(target)),
+            "added": added,
+            "removed": removed_details,
+        },
+        "decisions": snapshot_decisions,
+    }
+    if json_path is not None:
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_json = str(json_path) + ".tmp"
+        with open(tmp_json, "w", encoding="utf-8") as fh:
+            json.dump(snapshot, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp_json, json_path)
     if state_path and write_state:
         save_state(state_path, new_state)
 
@@ -784,6 +891,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="持仓状态文件（老仓缓冲凭据；--write-state false 时只读不写）")
     ap.add_argument("--out-dir", default="output/etf-rotation", help="报告输出目录")
     ap.add_argument("--store-dir", default="output/quotes-store", help="本地 CSV 行情库目录")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="只读快照模式：正常产出报告与可选 JSON，但不回写 state.json")
+    ap.add_argument("--json", default=None,
+                    help="将全池结构化只读快照原子写入指定 JSON 路径")
     ap.add_argument("--k", type=int, default=None, help="持仓数（覆盖默认 4）")
     ap.add_argument("--buffer-ratio", type=float, default=None, help="缓冲倍数（默认 1.5K）")
     ap.add_argument("--win-slope", type=int, default=None, help="动量回归窗口（默认 24）")
@@ -825,9 +936,13 @@ def main(argv: list[str] | None = None) -> int:
         return _plan(pool_path, store_dir, p.history_min)
 
     # 降级开关：只产决策快照，不回写状态
-    degraded = os.environ.get("STRATEGY_ETF_ROTATION_DECISION_MODE") == "decision_runs"
+    degraded = (
+        os.environ.get("STRATEGY_ETF_ROTATION_DECISION_MODE") == "decision_runs"
+        or args.dry_run
+    )
     return _run(pool_path, Path(args.state), p, Path(args.out_dir),
-                write_state=not degraded, store_dir=store_dir)
+                write_state=not degraded, store_dir=store_dir,
+                json_path=Path(args.json) if args.json else None)
 
 
 if __name__ == "__main__":

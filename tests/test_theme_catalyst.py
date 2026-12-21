@@ -186,6 +186,146 @@ class TestThemeCatalystEngine(unittest.TestCase):
         self.assertEqual(res["anchors"][0]["ts_code"], "000001.SZ")
         self.assertEqual([p["ts_code"] for p in res["picks"]], ["300001.SZ"])
 
+    def test_no_anchor_still_ranks_all_four_candidates_with_thresholds(self) -> None:
+        """无锚点分支仍应诊断池内全部四股，但不产生可买 picks。"""
+        meta = {
+            "name": "后量子密码",
+            "members": [
+                {
+                    "ts_code": "603232.SH",
+                    "name": "格尔软件",
+                    "tier": "leader_10cm",
+                    "board_limit": 10.0,
+                    "purity": "high",
+                },
+                {
+                    "ts_code": "688489.SH",
+                    "name": "三未信安",
+                    "tier": "elastic_20cm",
+                    "board_limit": 20.0,
+                    "purity": "high",
+                },
+                {
+                    "ts_code": "002268.SZ",
+                    "name": "电科网安",
+                    "tier": "capacity_core",
+                    "board_limit": 10.0,
+                    "purity": "high",
+                },
+                {
+                    "ts_code": "300579.SZ",
+                    "name": "数字认证",
+                    "tier": "elastic_20cm",
+                    "board_limit": 20.0,
+                    "purity": "medium",
+                },
+            ],
+            "blacklist": [],
+        }
+        event = CatalystEvent(
+            theme_id="post_quantum_cryptography",
+            catalyst_level="A",
+            pub_time="2026-12-19T08:00:00",
+            decision_time="2026-12-21T09:25:00",
+        )
+        histories = {
+            "603232.SH": HistoricalMemoryInput(
+                "603232.SH", limit_up_days_ago=[1, 3, 30], max_streak_250d=3
+            ),
+            "688489.SH": HistoricalMemoryInput(
+                "688489.SH", limit_up_days_ago=[2, 4, 9], max_streak_250d=4
+            ),
+            "002268.SZ": HistoricalMemoryInput(
+                "002268.SZ", limit_up_days_ago=[3], max_streak_250d=2
+            ),
+            "300579.SZ": HistoricalMemoryInput(
+                "300579.SZ", limit_up_days_ago=[4, 40], max_streak_250d=2
+            ),
+        }
+        auctions = {
+            "603232.SH": AuctionBar(
+                "603232.SH", 4.59, 2825.36, 114546.57
+            ),
+            "688489.SH": AuctionBar(
+                "688489.SH", 14.47, 3738.39, 71455.57
+            ),
+            "002268.SZ": AuctionBar(
+                "002268.SZ", 1.12, 17929.91, 532780.07
+            ),
+            "300579.SZ": AuctionBar(
+                "300579.SZ", 2.61, 419.72, 39926.67
+            ),
+        }
+
+        res = evaluate_auction_dispatch(
+            meta, event, histories, auctions, macro_sentiment_quantile=0.55
+        )
+
+        self.assertEqual(res["action"], "NO_ANCHOR_CONSENSUS")
+        self.assertEqual(res["anchors"], [])
+        self.assertEqual(res["picks"], [])
+        diagnostics = res["candidate_diagnostics"]
+        self.assertEqual(len(diagnostics), 4)
+        self.assertEqual([d["rank"] for d in diagnostics], [1, 2, 3, 4])
+        self.assertEqual(
+            {d["ts_code"] for d in diagnostics},
+            {"603232.SH", "688489.SH", "002268.SZ", "300579.SZ"},
+        )
+        scores = [d["composite_score"] for d in diagnostics]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        for item in diagnostics:
+            self.assertFalse(item["eligible_for_pick"])
+            self.assertEqual(item["primary_blocking_reason"], "ANCHOR_CONFIRMED")
+            self.assertEqual(
+                set(item["checks"]),
+                {
+                    "anchor_confirmed",
+                    "auction_data",
+                    "buyable",
+                    "cooled",
+                    "auction_volume",
+                    "open_in_comfort_range",
+                },
+            )
+            self.assertIsNotNone(item["composite_score"])
+            self.assertIsNotNone(item["score_components"])
+            for check in item["checks"].values():
+                self.assertIn("passed", check)
+                self.assertIn("actual", check)
+                self.assertIn("threshold", check)
+
+        by_code = {d["ts_code"]: d for d in diagnostics}
+        self.assertFalse(by_code["603232.SH"]["checks"]["anchor_confirmed"]["passed"])
+        self.assertFalse(by_code["688489.SH"]["checks"]["open_in_comfort_range"]["passed"])
+        self.assertTrue(by_code["300579.SZ"]["checks"]["open_in_comfort_range"]["passed"])
+        self.assertFalse(by_code["300579.SZ"]["checks"]["auction_volume"]["passed"])
+        self.assertEqual(res["diagnostic_summary"]["diagnosed"], 4)
+        self.assertEqual(res["diagnostic_summary"]["eligible_for_pick"], 0)
+
+    def test_diagnostics_keep_missing_auction_member_visible(self) -> None:
+        """池内成员缺竞价截面时仍应进入诊断表，并明确标成缺失而非静默消失。"""
+        meta = json.loads(json.dumps(self.theme_meta))
+        meta["members"] = meta["members"][:4]
+        event = CatalystEvent(
+            theme_id="huawei_ascend_harmony",
+            catalyst_level="A",
+            pub_time="2026-12-01T08:00:00",
+            decision_time="2026-12-01T09:25:00",
+        )
+        res = evaluate_auction_dispatch(
+            meta, event, {}, {"000158.SZ": AuctionBar("000158.SZ", 3.0, 10000, 300000)}
+        )
+        self.assertEqual(res["action"], "NO_ANCHOR_CONSENSUS")
+        self.assertEqual(len(res["candidate_diagnostics"]), 4)
+        missing = [
+            d for d in res["candidate_diagnostics"] if d["ts_code"] != "000158.SZ"
+        ]
+        self.assertEqual(len(missing), 3)
+        for item in missing:
+            self.assertIsNone(item["composite_score"])
+            self.assertFalse(item["checks"]["auction_data"]["passed"])
+            self.assertIn("AUCTION_DATA", item["blocking_reasons"])
+
 
 if __name__ == "__main__":
     unittest.main()

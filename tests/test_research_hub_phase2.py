@@ -1,0 +1,643 @@
+import csv
+import hashlib
+import importlib.util
+import json
+import math
+import os
+import subprocess
+import sys
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.quantify.research_hub import futures_adapter, ledger_store, momentum_adapter
+from src.quantify.research_hub.common import today_shanghai
+from src.quantify.theme_catalyst import data_sources, hub_cli, hub_runtime
+
+_spec = importlib.util.spec_from_file_location(
+    "futures_signal_phase2_test", ROOT / "src/workspace-init/futures_signal.py"
+)
+_futures_module = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_futures_module)
+UNIVERSE_META = _futures_module.UNIVERSE_META
+
+
+def _business_dates(count: int, end: date | None = None) -> list[date]:
+    end = end or today_shanghai()
+    days: list[date] = []
+    cur = end
+    while len(days) < count:
+        if cur.weekday() < 5:
+            days.append(cur)
+        cur -= timedelta(days=1)
+    return list(reversed(days))
+
+
+def _write_quotes(root: Path, code: str, closes: list[float], *, rt: bool = False, dates=None) -> None:
+    days = dates or _business_dates(len(closes))
+    store = root / "output" / "quotes-store"
+    store.mkdir(parents=True, exist_ok=True)
+    path = store / f"{code}.csv"
+    with path.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["trade_date", "open", "high", "low", "close", "vol", "pct_chg", "rt"])
+        prev = None
+        for idx, (day, close) in enumerate(zip(days, closes)):
+            pct = 0.0 if prev is None else (close / prev - 1.0) * 100.0
+            writer.writerow([
+                day.strftime("%Y%m%d"), f"{close:.4f}", f"{close * 1.01:.4f}",
+                f"{close * 0.99:.4f}", f"{close:.4f}", "1200000", f"{pct:.6f}",
+                "1" if rt and idx == len(closes) - 1 else "",
+            ])
+            prev = close
+
+
+def _run_hub(root: Path, *args: str, timeout: int = 180) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT / "src")
+    env["PYTHONIOENCODING"] = "utf-8"
+    return subprocess.run(
+        [sys.executable, "-m", "quantify.theme_catalyst.hub_cli", *args],
+        cwd=str(root), env=env, capture_output=True, text=True, timeout=timeout, check=False,
+    )
+
+
+def _stat_snapshot(path: Path) -> tuple[bytes, int]:
+    return path.read_bytes(), path.stat().st_mtime_ns
+
+
+def _make_futures_cache(root: Path, count: int = 300) -> None:
+    cache = root / "output" / "futures-signal" / "cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    days = _business_dates(count)
+    for idx, code in enumerate(UNIVERSE_META):
+        drift = 0.0012 * math.sin(idx * 1.31)
+        amp = 0.006 * math.cos(idx * 0.37)
+        carry = 0.04 + 0.025 * math.sin(idx * 0.67)
+        price = 100.0
+        series = []
+        for j, day in enumerate(days):
+            ret = drift + amp * math.sin((j + idx * 5) / 17.0)
+            price *= (1.0 + ret)
+            series.append({
+                "trade_date": day.strftime("%Y%m%d"),
+                "price_adj": round(price, 6),
+                "high_adj": round(price * 1.012, 6),
+                "low_adj": round(price * 0.988, 6),
+                "ret": round(ret, 8),
+                "carry_ann": carry + 0.004 * math.sin(j / 30.0),
+                "carry_near": f"{code.split('.')[0]}2610",
+                "carry_far": f"{code.split('.')[0]}2701",
+                "carry_near_close": round(price, 4),
+                "carry_far_close": round(price * 0.98, 4),
+                "carry_dt_months": 4,
+                "oi": 120000 + j * 100,
+                "contract": f"{code.split('.')[0]}2609.{code.split('.')[1]}",
+                "raw_close": round(price, 4),
+                "delist_date": None,
+                "roll": bool(idx == 2 and j == count - 2),
+            })
+        path = cache / f"{code.replace('.', '_')}.json"
+        path.write_text(json.dumps({"code": code, "series": series}, ensure_ascii=False), encoding="utf-8")
+
+
+def test_momentum_stock_snapshot_preserves_old_state_and_buffer24(tmp_path: Path) -> None:
+    state = tmp_path / "output" / "momentum" / "state.json"
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state_payload = {
+        "as_of": (today_shanghai() - timedelta(days=3)).isoformat(),
+        "positions": [{"ts_code": "600000.SH", "weight": 0.06}, {"ts_code": "600027.SH", "weight": 0.06}],
+        "cash_pct": 0.88,
+    }
+    state.write_text(json.dumps(state_payload, ensure_ascii=False), encoding="utf-8")
+    before = _stat_snapshot(state)
+    watch = tmp_path / "output" / "watchlist" / "watchlist.yaml"
+    watch.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["holdings:"]
+    count = 28
+    closes_all = []
+    for idx in range(count):
+        code = f"{600000 + idx}.SH"
+        closes = [10.0 * (1.0 + (0.0004 + idx * 0.00008) * j) for j in range(300)]
+        closes_all.append(closes)
+        _write_quotes(tmp_path, code, closes)
+        lines.extend([
+            f"  - ts_code: {code}",
+            f"    name: 动量样本{idx:02d}",
+            "    market: A",
+            f"    note: 测试观察仓{idx}",
+            "    added_at: 2026-10-18",
+            "    source: prosperity-picking",
+            "    PS: ai-compute",
+            "    BS: B",
+        ])
+    watch.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    proc = _run_hub(tmp_path, "momentum-sync", "--root", str(tmp_path), "--mode", "preview")
+    assert proc.returncode == 0, proc.stderr
+    snapshot = json.loads((tmp_path / "output/research-hub/momentum/latest.json").read_text(encoding="utf-8"))
+    stock = snapshot["stock_momentum"]
+    assert stock["status"] == "ok", stock
+    assert len(stock["decisions"]) == count
+    assert stock["pool_size"] == count
+    assert stock["rt_bar_count"] == 0
+    assert stock["weekly_guard_triggered"] is True
+    assert stock["vol_target"]["vol_scale"] > 0
+    assert "buffer24" in stock
+    assert "buffer_rank" in stock["params"] and stock["params"]["buffer_rank"] == 24
+    by_code = {item["ts_code"]: item for item in stock["decisions"]}
+    assert by_code["600000.SH"]["watch_meta"]["PS"] == "ai-compute"
+    assert by_code["600000.SH"]["watch_meta"]["added_at"] == "2026-10-18"
+    assert by_code["600000.SH"]["action_tag"] == "zero_out"
+    assert "24" in by_code["600000.SH"]["remove_reason"]
+    assert by_code["600027.SH"]["action_tag"] == "KEEP"
+    assert by_code["600027.SH"]["slot_source"] == "老仓Buffer24"
+    assert by_code["600027.SH"]["in_current_holding"] is True
+    assert _stat_snapshot(state) == before
+
+
+def _make_etf_workspace(tmp_path: Path) -> tuple[Path, Path, list[str], list[date]]:
+    days = _business_dates(70)
+    codes = ["510001.XSHG", "510002.XSHG", "510003.XSHG", "510004.XSHG", "510005.XSHG", "510006.XSHG"]
+    slopes = [0.0035, 0.0025, -0.001, -0.002, -0.003, -0.004]
+    for jq, slope in zip(codes, slopes):
+        ts_code = jq.replace(".XSHG", ".SH")
+        closes = [1.0 * math.exp(slope * i) for i in range(len(days))]
+        _write_quotes(tmp_path, ts_code, closes, dates=days)
+    pool = tmp_path / "output" / "etf-rotation" / "pool.yaml"
+    pool.parent.mkdir(parents=True, exist_ok=True)
+    text = ["# 测试 ETF 池"]
+    for idx, code in enumerate(codes):
+        text.extend([
+            f"- ts_code: {code}",
+            f"  name: 轮动样本{idx}",
+            f"  note: {'QDII 测试标的' if idx == 0 else '宽基测试标的'}",
+        ])
+    pool.write_text("\n".join(text) + "\n", encoding="utf-8")
+    state = tmp_path / "output" / "etf-rotation" / "state.json"
+    state.write_text(json.dumps({"as_of": "2026-11-10", "positions": [{"ts_code": "510002.SH", "weight": 0.25}]}, ensure_ascii=False), encoding="utf-8")
+    raw_json = tmp_path / "direct_etf.json"
+    proc = subprocess.run(
+        [
+            sys.executable, str(ROOT / "src/workspace-init/etf_rotation_strategy.py"),
+            "--pool", str(pool), "--state", str(state),
+            "--store-dir", str(tmp_path / "output/quotes-store"),
+            "--out-dir", str(tmp_path / "etf_reports"), "--dry-run", "--json", str(raw_json),
+        ],
+        cwd=str(tmp_path), capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    return pool, state, [code.replace(".XSHG", ".SH") for code in codes], days
+
+
+def test_etf_dry_run_json_defensive_slot_and_qdii_warning(tmp_path: Path) -> None:
+    _pool, state, _codes, _days = _make_etf_workspace(tmp_path)
+    before = _stat_snapshot(state)
+    raw = json.loads((tmp_path / "direct_etf.json").read_text(encoding="utf-8"))
+    assert [d["ts_code"] for d in raw["decisions"]][:2] == ["510001.SH", "510002.SH"]
+    assert all("score" in d and "r2" in d and "slope_ann" in d for d in raw["decisions"])
+    assert len(raw["decisions"]) == 6
+    assert raw["defensive"]["ts_code"] == "511880.SH"
+    assert raw["defensive"]["slots"] == 2
+    assert raw["defensive"]["weight"] == pytest.approx(0.5)
+    assert set(raw["target_holdings"]) == {"510001.SH", "510002.SH"}
+    assert raw["held_qdii_warnings"] and "510001.SH" in raw["held_qdii_warnings"][0]
+    assert "2%" in raw["held_qdii_warnings"][0]
+    assert _stat_snapshot(state) == before
+    snapshot = momentum_adapter.sync_momentum(tmp_path, mode="preview", fetch_remote=False)
+    assert snapshot["etf_rotation"]["status"] == "ok"
+    assert snapshot["etf_rotation"]["defensive"]["slots"] == 2
+
+
+def test_futures_38_market_snapshot_and_sandbox_switches(tmp_path: Path) -> None:
+    _make_futures_cache(tmp_path)
+    state = tmp_path / "output" / "futures-signal" / "state.json"
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text('{"positions":[]}', encoding="utf-8")
+    proc = _run_hub(tmp_path, "futures-sync", "--root", str(tmp_path))
+    assert proc.returncode == 0, proc.stderr
+    baseline = json.loads((tmp_path / "output/research-hub/futures/latest.json").read_text(encoding="utf-8"))
+    assert baseline["status"] == "ok"
+    assert len(baseline["items"]) == 38
+    assert len(baseline["sector_summary"]) == 7
+    assert {"skipped", "changes", "sector_summary"} <= set(baseline)
+    assert baseline["profile"] == "core2_rp"
+    by_code = {item["code"]: item for item in baseline["items"]}
+    for code in ("LH.DCE", "C.DCE"):
+        assert by_code[code]["carry_seasonal_excluded"] is True
+        assert by_code[code]["carry_ema20_pct"] is not None
+    assert any(item["rebalance_action"] == "首建" for item in baseline["items"])
+
+    # 构造一份兼容的上期正式老仓：其中一个品种权重略高，落进 20% 缓冲带。
+    raw = json.loads((tmp_path / "output/research-hub/futures/raw/latest.json").read_text(encoding="utf-8"))
+    target_item = next(item for item in raw["items"] if abs(float(item["exec_weight_pct"])) > 1e-6)
+    perturbed = json.loads(json.dumps(raw))
+    for item in perturbed["items"]:
+        if item["code"] == target_item["code"]:
+            item["exec_weight_pct"] = float(item["exec_weight_pct"]) * 1.1
+            item["weight_pct"] = item["exec_weight_pct"]
+    state.write_text(json.dumps(perturbed, ensure_ascii=False), encoding="utf-8")
+    state_hash = hashlib.sha256(state.read_bytes()).hexdigest()
+
+    second = _run_hub(tmp_path, "futures-sync", "--root", str(tmp_path))
+    assert second.returncode == 0, second.stderr
+    buffered = json.loads((tmp_path / "output/research-hub/futures/latest.json").read_text(encoding="utf-8"))
+    assert {i["code"]: i for i in buffered["items"]}[target_item["code"]]["rebalance_action"] == "缓冲带免动"
+    baseline_latest_hash = hashlib.sha256((tmp_path / "output/research-hub/futures/latest.json").read_bytes()).hexdigest()
+
+    sb_buffer = futures_adapter.sandbox_futures(tmp_path, {"rebalance_buffer": 0})
+    sb_item = {i["code"]: i for i in sb_buffer["items"]}[target_item["code"]]
+    assert sb_item["rebalance_action"] == "需调仓"
+    assert sb_item["exec_weight_pct"] == pytest.approx(sb_item["target_weight_pct"])
+
+    sb_full = futures_adapter.sandbox_futures(tmp_path, {"profile": "full"})
+    assert sb_full["profile"] == "full"
+    assert any(
+        abs(float(i["composite"]) - float(by_code[i["code"]]["composite"])) > 1e-6
+        for i in sb_full["items"]
+    )
+
+    sb_seasonal = futures_adapter.sandbox_futures(tmp_path, {"seasonal_carry_filter": False})
+    seasonal_map = {i["code"]: i for i in sb_seasonal["items"]}
+    for code in ("LH.DCE", "C.DCE"):
+        assert seasonal_map[code]["carry_seasonal_excluded"] is False
+        assert abs(float(seasonal_map[code]["composite"]) - float(by_code[code]["composite"])) > 1e-6
+
+    assert hashlib.sha256(state.read_bytes()).hexdigest() == state_hash
+    assert hashlib.sha256((tmp_path / "output/research-hub/futures/latest.json").read_bytes()).hexdigest() == baseline_latest_hash
+
+
+def test_ledger_yaml_without_pyyaml_due_and_void_audit(tmp_path: Path, monkeypatch) -> None:
+    holdings_path = tmp_path / "output/portfolio/holdings.yaml"
+    holdings_path.parent.mkdir(parents=True, exist_ok=True)
+    today = today_shanghai()
+    holdings_path.write_text(
+        "holdings:\n"
+        "  - code: 600001.SH\n"
+        "    name: 测试投资\n"
+        "    投资类型: 投资\n"
+        "    估值方式: DCF+股息率\n"
+        "    估值价格: 10~12\n"
+        "    现价: 11\n"
+        "    结论: 高估\n"
+        "    更新时点: '2026-09-01'\n"
+        "    cadence: quarterly\n"
+        "    last_update: 2025-Q4\n"
+        "    建仓价: 9\n"
+        "    数量: 100\n"
+        "    备注: 测试底账\n"
+        "  - code: 600002.SH\n"
+        "    name: 测试投机\n"
+        "    投资类型: 投机\n"
+        "    估值方式: 趋势\n"
+        "    估值价格:\n"
+        "    现价: 20\n"
+        "    结论: 观察\n"
+        "    更新时点: '2026-12-01'\n"
+        "    cadence: monthly\n"
+        f"    last_update: {today.strftime('%Y-%m')}\n"
+        "    建仓价: 18\n"
+        "    数量: 200\n"
+        "    备注: 周期内\n",
+        encoding="utf-8",
+    )
+    days = _business_dates(3)
+    _write_quotes(tmp_path, "600001.SH", [12.0, 13.0, 14.0], dates=days)
+    _write_quotes(tmp_path, "600002.SH", [19.0, 19.5, 20.0], dates=days)
+    old_yaml = sys.modules.get("yaml", None)
+    had_yaml = "yaml" in sys.modules
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    view = ledger_store.load_holdings_view(tmp_path, today=today)
+    monkeypatch.delitem(sys.modules, "yaml", raising=False)
+    if had_yaml:
+        sys.modules["yaml"] = old_yaml
+    assert view["parser"] == "stdlib"
+    assert view["count"] == 2
+    assert view["due_count"] == 1
+    by_code = {item["code"]: item for item in view["items"]}
+    assert by_code["600001.SH"]["status"] == "DUE(该复核)"
+    assert by_code["600001.SH"]["market_price"] == 14.0
+    assert by_code["600001.SH"]["market_value"] == 1400.0
+    assert by_code["600001.SH"]["discipline_warning"]
+    assert by_code["600002.SH"]["status"] == "ok(周期内)"
+
+    f1 = ledger_store.record_fill(tmp_path, {
+        "trade_date": today.isoformat(), "strategy_source": "theme_catalyst", "symbol": "600003.SH",
+        "name": "股票多头样本", "direction": "LONG", "action": "OPEN", "price": 10.0, "quantity": 100,
+        "multiplier": 1, "fee": 5, "signal_ref_price": 9.9, "signal_ref": "sig:theme", "note": "开多",
+    })
+    ledger_store.record_fill(tmp_path, {
+        "trade_date": today.isoformat(), "strategy_source": "theme_catalyst", "symbol": "600003.SH",
+        "name": "股票多头样本", "direction": "LONG", "action": "CLOSE", "price": 12.0, "quantity": 100,
+        "multiplier": 1, "fee": 5, "signal_ref_price": 11.8, "signal_ref": "sig:theme", "note": "平多",
+    })
+    f_short = ledger_store.record_fill(tmp_path, {
+        "trade_date": today.isoformat(), "strategy_source": "futures_cta", "symbol": "RB.SHF",
+        "name": "期货空头样本", "direction": "SHORT", "action": "OPEN", "price": 100.0, "quantity": 2,
+        "multiplier": 10, "fee": 2, "signal_ref_price": 102.0, "signal_ref": "sig:cta", "note": "开空",
+    })
+    ledger_store.record_fill(tmp_path, {
+        "trade_date": today.isoformat(), "strategy_source": "futures_cta", "symbol": "RB.SHF",
+        "name": "期货空头样本", "direction": "SHORT", "action": "CLOSE", "price": 90.0, "quantity": 2,
+        "multiplier": 10, "fee": 2, "signal_ref_price": 88.0, "signal_ref": "sig:cta", "note": "平空",
+    })
+    view2 = ledger_store.build_ledger(tmp_path, today=today)
+    assert view2["attribution"]["theme_catalyst"]["realized_pnl"] == pytest.approx(190.0)
+    assert view2["attribution"]["futures_cta"]["realized_pnl"] == pytest.approx(196.0)
+    assert all(p["symbol"] != "600003.SH" and p["symbol"] != "RB.SHF" for p in view2["positions"])
+    audit = view2["audit"]
+    stock_open = next(a for a in audit if a.get("fill_id") == f1["fill_id"])
+    short_open = next(a for a in audit if a.get("fill_id") == f_short["fill_id"])
+    assert stock_open["slippage_bps"] == pytest.approx((10.0 / 9.9 - 1) * 10000, abs=0.01)
+    assert short_open["slippage_bps"] == pytest.approx((102.0 - 100.0) / 102.0 * 10000, abs=0.01)
+
+    f_void = ledger_store.record_fill(tmp_path, {
+        "trade_date": today.isoformat(), "strategy_source": "manual_value", "symbol": "600009.SH",
+        "name": "冲正样本", "direction": "LONG", "action": "OPEN", "price": 10.0, "quantity": 100,
+        "multiplier": 1, "fee": 0, "signal_ref_price": None, "signal_ref": "manual", "note": "错录",
+    })
+    void_rec = ledger_store.void_fill(tmp_path, f_void["fill_id"], "重复录入")
+    view3 = ledger_store.build_ledger(tmp_path, today=today)
+    assert all(p["symbol"] != "600009.SH" for p in view3["positions"])
+    assert any(a["fill_id"] == f_void["fill_id"] and a["voided"] for a in view3["audit"])
+    assert any(a.get("void_of") == f_void["fill_id"] for a in view3["audit"])
+    raw_lines = (tmp_path / "output/research-hub/ledger/fills.jsonl").read_text(encoding="utf-8").splitlines()
+    assert any(f_void["fill_id"] in line for line in raw_lines)
+    assert any(void_rec["fill_id"] in line for line in raw_lines)
+
+
+def test_node_loopback_routes_and_scheduler_timezone(tmp_path: Path) -> None:
+    # 先准备可被 /sandbox 使用的三套本地数据：Phase 1 回放、ETF 动量、期货缓存。
+    replay = _run_hub(tmp_path, "replay", "--root", str(tmp_path), "--fixture", str(ROOT / "src/research-hub/replays/2026-12-21.json"))
+    assert replay.returncode == 0, replay.stderr
+    _make_etf_workspace(tmp_path)
+    _make_futures_cache(tmp_path)
+    (tmp_path / "output/futures-signal/state.json").write_text("{}", encoding="utf-8")
+    script = r"""
+import { Readable } from 'node:stream'
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const rootArg = process.argv[1]
+const rootRepo = process.argv[2]
+const mod = await import(pathToFileURL(`${rootRepo}/src/index.js`).href)
+const sched = await import(pathToFileURL(`${rootRepo}/src/research-hub/scheduler.js`).href)
+const settings = { get: () => ({ enabled: true, enabledSkills: [], defaultTarget: 'new', tushareToken: '', researchHubWorkspace: rootArg }), watch: () => () => {}, update: async () => {} }
+function req(method, url, body) {
+  const r = method === 'POST' ? Readable.from([Buffer.from(JSON.stringify(body || {}))]) : Readable.from([])
+  r.method = method; r.url = url; r.socket = { remoteAddress: '127.0.0.1' }; r.headers = { host: '127.0.0.1:50142' }; return r
+}
+function invoke(handler, r) { return new Promise((resolve, reject) => { const res = { writeHead(s){this.status=s}, end(chunk){ resolve({status:this.status,json:JSON.parse(chunk)}) } }; Promise.resolve(handler(r,res)).catch(reject) }) }
+const state = await invoke(mod.createResearchHubStateHandler(settings, null), req('GET', `/plugins/advisor-agent/research-hub/state?workspaceRoot=${encodeURIComponent(rootArg)}&replay=1`))
+assert.equal(state.status, 200); assert.equal(state.json.builtin_replay, true); assert.equal(state.json.momentum.stock_momentum.decisions.length, 4)
+const refresh = await invoke(mod.createResearchHubRefreshHandler(settings), req('POST','/plugins/advisor-agent/research-hub/refresh',{workspaceRoot:rootArg,target:'momentum',fetchRemote:false}))
+assert.equal(refresh.status, 200); assert.equal(refresh.json.data.etf_rotation.status,'ok')
+const sbM = await invoke(mod.createResearchHubSandboxHandler(settings), req('POST','/plugins/advisor-agent/research-hub/sandbox',{workspaceRoot:rootArg,date:'2026-12-21',tab:'momentum',config:{track:'etf',k:3,r2_min:0.2}}))
+assert.equal(sbM.status, 200); assert.equal(sbM.json.tab,'momentum'); assert.equal(sbM.json.result.k,3)
+const sbT = await invoke(mod.createResearchHubSandboxHandler(settings), req('POST','/plugins/advisor-agent/research-hub/sandbox',{workspaceRoot:rootArg,date:'2026-12-21',tab:'theme',config:{anchor_high_open_min:4.0}}))
+assert.equal(sbT.status, 200); assert.equal(sbT.json.tab,'theme')
+const sbF = await invoke(mod.createResearchHubSandboxHandler(settings), req('POST','/plugins/advisor-agent/research-hub/sandbox',{workspaceRoot:rootArg,date:'2026-12-21',tab:'futures',config:{profile:'full'}}))
+assert.equal(sbF.status, 200); assert.equal(sbF.json.tab,'futures'); assert.equal(sbF.json.result.profile,'full'); assert.equal(sbF.json.result.items.length,38)
+const ledgerHandler = mod.createResearchHubLedgerHandler()
+const fillBody = {workspaceRoot:rootArg,action:'record_fill',payload:{trade_date:'2026-12-21',strategy_source:'manual_value',symbol:'600519.SH',name:'接口样本',direction:'LONG',action:'OPEN',price:10,quantity:100,multiplier:1,fee:1,signal_ref:'manual',note:'测试'}}
+const fill = await invoke(ledgerHandler, req('POST','/plugins/advisor-agent/research-hub/ledger',fillBody))
+assert.equal(fill.status, 200); assert.equal(fill.json.ledger.positions.length,1)
+const fillId = fill.json.fill.fill_id
+const voided = await invoke(ledgerHandler, req('POST','/plugins/advisor-agent/research-hub/ledger',{workspaceRoot:rootArg,action:'void_fill',fill_id:fillId,note:'接口冲正'}))
+assert.equal(voided.status, 200); assert.equal(voided.json.ledger.positions.length,0)
+const meta = await invoke(ledgerHandler, req('POST','/plugins/advisor-agent/research-hub/ledger',{workspaceRoot:rootArg,action:'update_meta',equity_capital:1000000,futures_capital:300000}))
+assert.equal(meta.status, 200); assert.equal(meta.json.meta.equity_capital,1000000)
+const now = new Date('2026-12-21T06:10:00Z')
+assert.equal(sched.nextStageTrigger('momentum_intraday', now).toISOString(), '2026-12-21T06:45:00.000Z')
+assert.equal(sched.nextStageTrigger('daily_close_sync', new Date('2026-12-21T08:00:00Z')).toISOString(), '2026-12-21T09:35:00.000Z')
+assert.equal(sched.nextStageTrigger('daily_close_sync', new Date('2026-12-18T10:00:00Z')).toISOString(), '2026-12-21T09:35:00.000Z')
+assert.equal(sched.nextStageTrigger('stage2', now).toISOString(), '2026-12-22T01:25:02.000Z')
+console.log('phase2 host routes + scheduler ok')
+"""
+    env = os.environ.copy()
+    env["RESEARCH_HUB_PYTHON"] = sys.executable
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script, str(tmp_path), str(ROOT)],
+        capture_output=True, text=True, timeout=240, env=env, check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "phase2 host routes + scheduler ok" in proc.stdout
+
+
+def test_dryrun_isolates_all_writes_and_clears_ledger(tmp_path: Path) -> None:
+    _make_etf_workspace(tmp_path)
+    _make_futures_cache(tmp_path)
+    # 三份正式 state、观察仓与持仓底账是永远只读的历史真源。
+    momentum_state = tmp_path / "output/momentum/state.json"
+    momentum_state.parent.mkdir(parents=True, exist_ok=True)
+    momentum_state.write_text('{"positions":[]}', encoding="utf-8")
+    watchlist = tmp_path / "output/watchlist/watchlist.yaml"
+    watchlist.parent.mkdir(parents=True, exist_ok=True)
+    watchlist.write_text("holdings: []\n", encoding="utf-8")
+    futures_state = tmp_path / "output/futures-signal/state.json"
+    futures_state.write_text('{"positions":[]}', encoding="utf-8")
+    holdings = tmp_path / "output/portfolio/holdings.yaml"
+    holdings.parent.mkdir(parents=True, exist_ok=True)
+    holdings.write_text("holdings: []\n", encoding="utf-8")
+    etf_state = tmp_path / "output/etf-rotation/state.json"
+    sources = [momentum_state, etf_state, futures_state, holdings, watchlist]
+    before = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in sources}
+    quote_before = hashlib.sha256((tmp_path / "output/quotes-store/510001.SH.csv").read_bytes()).hexdigest()
+
+    momentum = momentum_adapter.sync_momentum(tmp_path, mode="preview", fetch_remote=True, dry_run=True)
+    assert momentum["source_mode"] == "dryrun_snapshot"
+    assert (tmp_path / "output/research-hub/_dryrun/momentum/latest.json").is_file()
+    assert not (tmp_path / "output/research-hub/momentum/latest.json").exists()
+    futures = futures_adapter.sync_futures(tmp_path, fetch_remote=True, dry_run=True)
+    assert futures["source_mode"] == "dryrun_snapshot"
+    assert (tmp_path / "output/research-hub/_dryrun/futures/latest.json").is_file()
+    assert not (tmp_path / "output/research-hub/futures/latest.json").exists()
+
+    record = ledger_store.record_fill(tmp_path, {
+        "trade_date": today_shanghai().isoformat(), "strategy_source": "theme_catalyst",
+        "symbol": "688489.SH", "name": "演练样本", "direction": "LONG", "action": "OPEN",
+        "price": 41.2, "quantity": 500, "multiplier": 1, "fee": 5,
+        "signal_ref_price": 40.98, "signal_ref": "dryrun", "note": "演练录单",
+    }, dry_run=True)
+    dry_fills = tmp_path / "output/research-hub/_dryrun/ledger/fills.jsonl"
+    assert dry_fills.is_file() and record["fill_id"] in dry_fills.read_text(encoding="utf-8")
+    assert not (tmp_path / "output/research-hub/ledger/fills.jsonl").exists()
+    assert ledger_store.build_ledger(tmp_path, dry_run=True)["positions"][0]["symbol"] == "688489.SH"
+    cleared = ledger_store.ledger_action(tmp_path, "clear_dryrun", {}, dry_run=True)
+    assert cleared["ledger"]["positions"] == []
+    assert not dry_fills.exists()
+
+    for path, digest in before.items():
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == digest, path
+    assert hashlib.sha256((tmp_path / "output/quotes-store/510001.SH.csv").read_bytes()).hexdigest() == quote_before
+
+
+def test_spike_peak_uses_recent_limit_up_wave_then_250d_fallback() -> None:
+    days = _business_dates(80)
+    dates = [day.strftime("%Y%m%d") for day in days]
+    rows, basics = [], []
+    for idx, day in enumerate(dates):
+        # 年初存在 100 元旧高点；最近 4 连板阶段最高价只有 24 元。
+        recent_board = 68 <= idx <= 71
+        close = 18.0 if idx >= 72 else (20.0 + (idx - 68) * 0.8 if recent_board else 30.0)
+        high = 100.0 if idx < 20 else (22.0 + (idx - 68) * 0.6 if recent_board else close * 1.01)
+        rows.append({
+            "trade_date": day, "open": close, "high": high, "low": close, "close": close,
+            "pre_close": close, "pct_chg": 19.98 if recent_board else 1.0,
+            "vol": 100000, "amount": 100000,
+        })
+        basics.append({"trade_date": day, "turnover_rate": 50.0 if idx >= 71 else 1.0})
+    result = data_sources.build_memory_input("603232.SH", rows, basics, dates, today_shanghai().isoformat(), 20.0)
+    ctx, mem = result["market_context"], result["memory_input"]
+    assert ctx["peak_scope"] == "recent_60d_limit_up_wave"
+    assert ctx["peak_price"] < 30.0
+    assert mem["days_since_spike_peak"] < 60
+    assert mem["cum_turnover_since_peak"] < 10.0
+    assert mem["drawdown_from_peak"] == pytest.approx((ctx["peak_price"] - 18.0) / ctx["peak_price"], abs=1e-4)
+
+    calm_rows = [dict(row, pct_chg=1.0) for row in rows]
+    calm = data_sources.build_memory_input("603232.SH", calm_rows, basics, dates, today_shanghai().isoformat(), 20.0)
+    assert calm["market_context"]["peak_scope"] == "250d_fallback"
+    assert calm["market_context"]["peak_price"] == 100.0
+
+
+def test_legacy_panel_readonly_import_backfill_and_fixture_alignment(tmp_path: Path, monkeypatch) -> None:
+    fixture = json.loads((ROOT / "src/research-hub/replays/2026-12-21.json").read_text(encoding="utf-8"))
+    members = fixture["stage1"]["payload"]["theme_meta"]["members"]
+    assert [(m["ts_code"], m["tier"]) for m in members] == [
+        ("003029.SZ", "leader_10cm"), ("603232.SH", "leader_10cm"),
+        ("688489.SH", "elastic_20cm"), ("002268.SZ", "capacity_core"),
+    ]
+    payload = fixture["stage1"]["payload"]
+    panel = {
+        "macro_sentiment_quantile": payload["macro_sentiment_quantile"],
+        "event": payload["event"],
+        "histories": payload["histories"],
+        "auctions": {code: {k: v for k, v in sample.items() if k != "raw"} for code, sample in fixture["auction_snapshot"]["samples"].items()},
+    }
+    legacy_dir = tmp_path / "output/theme-catalyst"
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    (legacy_dir / "panel_payload.json").write_text(json.dumps(panel, ensure_ascii=False), encoding="utf-8")
+    overlay = {"version": "workspace-dynamic", "themes": {payload["event"]["theme_id"]: payload["theme_meta"]}}
+    (legacy_dir / "themes_registry.overlay.json").write_text(json.dumps(overlay, ensure_ascii=False), encoding="utf-8")
+    state = hub_runtime.get_state(tmp_path, fixture_dir=ROOT / "src/research-hub/replays")
+    assert state["active"]["mode"] == "legacy_panel"
+    assert state["active"]["importable"] is True
+    assert state["active"]["result"]["action"] == "NO_ANCHOR_CONSENSUS"
+    assert len(state["active"]["result"]["candidate_diagnostics"]) == 4
+    imported = hub_runtime.import_legacy_panel(tmp_path, "2026-12-21")
+    assert imported["action"] == "NO_ANCHOR_CONSENSUS"
+    assert json.loads((tmp_path / "output/research-hub/runs/2026-12-21/status.json").read_text(encoding="utf-8"))["mode"] == "legacy_import"
+
+    backfill_root = tmp_path / "backfill_workspace"
+    hub_runtime.import_replay_fixture(backfill_root, ROOT / "src/research-hub/replays/2026-12-21.json")
+    fake_samples = {
+        code: {
+            "open_price": 10.0,
+            "auction_amt": sample["auction_amt"], "volume_lots": 1000,
+        }
+        for code, sample in fixture["auction_snapshot"]["samples"].items()
+    }
+    # 用真实昨收换算回与夹具一致的 open_pct，验证回补路径而非重新解释行情。
+    for code, sample in fake_samples.items():
+        prev_close = payload["market_context"][code]["prev_close"]
+        sample["open_price"] = prev_close * (1 + fixture["auction_snapshot"]["samples"][code]["open_pct"] / 100.0)
+    monkeypatch.setattr(hub_runtime, "fetch_eastmoney_history_first_sample", lambda code, day: fake_samples[code])
+    backfilled = hub_runtime.backfill_stage2(backfill_root, "2026-12-21")
+    assert backfilled["action"] == "NO_ANCHOR_CONSENSUS"
+    status = json.loads((backfill_root / "output/research-hub/runs/2026-12-21/status.json").read_text(encoding="utf-8"))
+    assert status["mode"] == "post_open_backfill"
+    snap = json.loads((backfill_root / "output/research-hub/runs/2026-12-21/auction_snapshot.json").read_text(encoding="utf-8"))
+    assert snap["mode"] == "post_open_backfill"
+    assert all(sample["bid_lock_ratio"] == 0.0 for sample in snap["samples"].values())
+
+    # 实时窗口放宽至 09:25:00–09:29:59。
+    monkeypatch.setattr(
+        hub_cli, "shanghai_now",
+        lambda: datetime.combine(today_shanghai(), time(9, 29, 59), ZoneInfo("Asia/Shanghai")),
+    )
+    hub_cli._stage2_time_guard(today_shanghai().isoformat())
+
+
+def test_stage_dryrun_failure_and_preview_state_never_touch_formal_runs(tmp_path: Path, monkeypatch) -> None:
+    # 失败路径：缺 plan / 缺演练 stage1 时，错误状态只落 _dryrun/stage_runtime。
+    error_root = tmp_path / "error_workspace"
+    error_root.mkdir()
+    rc1 = hub_cli.main([
+        "stage1", "--root", str(error_root), "--date", "2026-12-21",
+        "--dryrun", "--plan", str(error_root / "missing_plan.json"),
+    ])
+    rc2 = hub_cli.main([
+        "stage2", "--root", str(error_root), "--date", "2026-12-21",
+        "--dryrun", "--ignore-time-guard",
+    ])
+    assert rc1 == 2 and rc2 == 2
+    formal_runs = error_root / "output" / "research-hub" / "runs"
+    assert not formal_runs.exists()
+    dry_status_path = (
+        error_root / "output" / "research-hub" / "_dryrun" / "stage_runtime"
+        / "output" / "research-hub" / "runs" / "2026-12-21" / "status.json"
+    )
+    assert dry_status_path.is_file()
+    stages = json.loads(dry_status_path.read_text(encoding="utf-8"))["stages"]
+    assert stages["stage1"]["state"] == "error" and stages["stage2"]["state"] == "error"
+
+    # 成功路径：用真实夹具模拟两个阶段在隔离目录产出，CLI state --dryrun 可读回演练结果。
+    ok_root = tmp_path / "ok_workspace"
+    ok_root.mkdir()
+    fixture = ROOT / "src/research-hub/replays/2026-12-21.json"
+    dry_stage_root = hub_cli._stage_run_root(ok_root, True)
+
+    def fake_freeze(root, trade_date, plan_file=None, token=None, token_root=None):
+        assert Path(root) == dry_stage_root
+        payload = json.loads(fixture.read_text(encoding="utf-8"))["stage1"]["payload"]
+        envelope = hub_runtime._make_stage1_envelope(payload, "2026-12-21T08:00:00+08:00", trade_date)
+        hub_runtime.atomic_write_json(hub_runtime.run_dir(root, trade_date) / "stage1.json", envelope)
+        return envelope
+
+    def fake_run_stage2(root, trade_date, wait_seconds=8.0):
+        assert Path(root) == dry_stage_root
+        return hub_runtime.import_replay_fixture(root, fixture)
+
+    monkeypatch.setattr(hub_cli, "freeze_stage1", fake_freeze)
+    monkeypatch.setattr(hub_cli, "run_stage2", fake_run_stage2)
+    assert hub_cli.main(["stage1", "--root", str(ok_root), "--date", "2026-12-21", "--dryrun"]) == 0
+    assert hub_cli.main(["stage2", "--root", str(ok_root), "--date", "2026-12-21", "--dryrun", "--ignore-time-guard"]) == 0
+    assert not (ok_root / "output/research-hub/runs").exists()
+    assert (hub_runtime.run_dir(dry_stage_root, "2026-12-21") / "result.json").is_file()
+
+    dry_state = _run_hub(ok_root, "state", "--root", str(ok_root), "--date", "2026-12-21", "--dryrun")
+    assert dry_state.returncode == 0, dry_state.stderr
+    parsed = json.loads(dry_state.stdout)
+    assert parsed["active"]["dry_run_stage"] is True
+    assert parsed["active"]["result"]["action"] == "NO_ANCHOR_CONSENSUS"
+    formal_state = _run_hub(ok_root, "state", "--root", str(ok_root), "--date", "2026-12-21")
+    parsed_formal = json.loads(formal_state.stdout)
+    assert parsed_formal["active"]["mode"] != "replay"
+    assert parsed_formal.get("dry_run_stage") is False
+    assert parsed_formal["active"].get("dry_run_stage") is not True
+
+
+def test_static_regressions_for_workspace_binding_and_dryrun_ui() -> None:
+    ui = (ROOT / "lib/research-hub-ui.js").read_text(encoding="utf-8")
+    boot_start = ui.index("const boot = async () =>")
+    boot_end = ui.index("void boot()", boot_start)
+    boot_block = ui[boot_start:boot_end]
+    assert "setWorkspaceRoot(root)" in boot_block
+    assert boot_block.index("setWorkspaceRoot(root)") < boot_block.index("await loadState('', root, false, dryRun)")
+    plan_start = ui.index("async function generateTodayPlan()")
+    plan_block = ui[plan_start:ui.index("async function importLegacy()", plan_start)]
+    assert "submitInstruction(instruction, 'new', { id: 'theme-catalyst' }, { date }, { workspaceRoot })" in plan_block
+    assert "if (!dryRun) await loadState(date, workspaceRoot, false, dryRun)" not in ui
+    assert "tab, config: sandboxDraft, dryRun" in ui
+    client = (ROOT / "lib/client.js").read_text(encoding="utf-8")
+    assert "function resolveNewSessionWorkspaceId(preferredWorkspaceRoot)" in client
+    assert "resolveNewSessionWorkspaceId(options && options.workspaceRoot)" in client
+    assert "async function submitInstruction(instruction, target, skill, values, options)" in client
+    host = (ROOT / "src/index.js").read_text(encoding="utf-8")
+    assert "body.dryRun === true ? ['--dryrun']" in host

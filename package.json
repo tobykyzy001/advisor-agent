@@ -1,7 +1,7 @@
 {
   "name": "advisor-agent",
-  "version": "0.3.0",
-  "description": "投研工具：在 DSH Web GUI 侧边栏以表单化方式调用投顾技能（个股估值、行业景气、持仓复核等），点击即运行「拉数据→分析→LLM」流水线。",
+  "version": "0.5.0",
+  "description": "Research Hub 与投研工具：DSH 宿主内的可视化题材催化窗口，以及侧边栏表单化投顾技能流水线。",
   "author": "advisor-agent",
   "license": "MIT",
   "type": "module",
@@ -17,6 +17,7 @@
     ".agents/skills/feishen-trading-logic/",
     ".agents/skills/etf-rotation/",
     ".agents/skills/stock-valuation/",
+    ".agents/skills/portfolio-tracker/references/holdings-template.yaml",
     "lib/client.js",
     "cordis.patch.yml",
     "README.md",
@@ -24,6 +25,10 @@
   ],
   "engines": {
     "node": ">=22.19"
+  },
+  "scripts": {
+    "build:research-hub-client": "node scripts/build_research_hub_client.mjs",
+    "check:research-hub-client": "node scripts/build_research_hub_client.mjs --check"
   },
   "dsh": {
     "client": {

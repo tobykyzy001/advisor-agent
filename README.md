@@ -6,6 +6,8 @@
 
 本仓库同时也是一个可开源的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）第三方插件，在 DSH Web GUI **侧边栏**提供常驻「投研工具」入口，以**表单化**方式调用投顾 skill —— 点击即运行「拉数据 → 分析 → LLM 分析」流水线，把命令行式的 skill 变成可点击、可输参数的图形交互页。
 
+同时提供独立的 **Research Hub** 主面板：双阶段状态灯（08:00:00 冻结 / 09:25:02 纯 Python 抓竞价）、亮/暗主题、题材催化 / 动量 / 期货CTA / 实盘账本四个一级 Tab、全池零折行阈值诊断表与沙盒调参抽屉。Phase 1 已接通题材催化的两阶段运行时和 2026-12-21 后量子密码真实截面回放；Phase 2 接通双轨动量、38 品种期货 CTA、实盘账本、工作区选择、手动 Stage 1/2、旧面板产物导入与全局 Dry-Run 演练。
+
 ---
 
 ## 一、作为 DSH 插件使用（投研工具）
@@ -46,8 +48,18 @@ pnpm exec dsh plugin --profile web add advisor-agent
 
 ```
 左侧栏底部 → 投研工具
+左侧栏底部 → Research Hub（可视化题材催化窗口）
 设置 → 插件 → 投研工具（技能开关 / 默认投递目标）
 ```
+
+### Research Hub（Phase 1）
+
+- 宿主在进程内按 `Asia/Shanghai` 定时：交易日 `08:00:00` 拉起 `stage1` 冻结盘前计划与 T-1 历史；`09:25:02` 拉起 `stage2`，纯 Python 抓竞价并运行确定性引擎。错过窗口不迟到补跑，失败由状态灯与详情显示。
+- 运行产物全部写目标工作区 `output/research-hub/runs/YYYY-MM-DD/`（`stage1.json` / `auction_snapshot.json` / `result.json` / `status.json`）。Stage 2 校验 Stage 1 哈希，竞价缺失或冻结快照被改会直接拒绝。
+- 首次打开 Research Hub 会自动把当前工作区绑定到 `researchHubWorkspace`，可在设置卡片修改；绑定后即使页面未打开，定时任务也会写该工作区。
+- `NO_ANCHOR_CONSENSUS` 仍输出池内全部候选的 `candidate_diagnostics`（排名、综合分、分项贡献、六道门槛实际值/阈值/通过状态），但不产生买点，`picks` 保持 `[]`。
+- 回放联调：内置真实截面夹具 `src/research-hub/replays/2026-12-21.json`；面板点「载入回放」会写入回放基线，点「沙盒调参」只重算副本，不改基线。实现与数据口径见 [docs/research_hub_phase1.md](./docs/research_hub_phase1.md)。
+- Phase 2：四个工作日定时任务（08:00 / 09:25:02 / 14:45 / 17:35）；动量与期货恒 `--dry-run`，账本只追加不可变流水；顶栏可切换目标工作区，Dry-Run 默认开启并把手动测试写入 `output/research-hub/_dryrun/`。完整实现、写入口与验收见 [docs/research_hub_phase2.md](./docs/research_hub_phase2.md)。
 
 ### 已接入 skill
 
@@ -75,6 +87,7 @@ pnpm exec dsh plugin --profile web add advisor-agent
 | `enabledSkills` | 启用的 skill id 列表 | 默认包含个股估值、研报阅读、抄作业、工作区初始化、W底筛选、动量/ETF 轮动、期货信号、宏观档位、题材催化竞价等（完整列表见 `src/index.js` 的 `DEFAULT_ENABLED_SKILLS`） |
 | `defaultTarget` | 点「运行」默认投递目标：`new`(新开会话) / `current`(当前会话) | `new` |
 | `tushareToken` | tushare pro token：配置后随工具指令以 `--token` 参数传给 fetch_quotes.py；留空回退环境变量 `TUSHARE_TOKEN` / 工作区 `.env`（token 会出现在指令文本中） | `""` |
+| `researchHubWorkspace` | Research Hub 后台定时任务写入的工作区绝对路径；首次打开窗口自动绑定当前工作区 | `""` |
 
 ### 新增一个 skill
 
@@ -104,12 +117,15 @@ pnpm exec dsh plugin --profile web add advisor-agent
 ├── package.json           # 插件 manifest：dsh.client（客户端依赖）+ dsh.bundle.patch
 ├── cordis.patch.yml       # 宿主侧 patch：注册插件行及其配置
 ├── src/index.js           # 宿主侧入口（node）：配置 schema + /config 端点 + /provision 预置端点 + 静态资产端点
+├── src/research-hub/      # Research Hub 宿主调度与真实回放夹具
+├── src/quantify/theme_catalyst/  # 纯标准库题材催化引擎、两阶段运行时与数据适配
 ├── src/workspace-init/    # 自包含 Python 脚本（纯标准库，随包分发，面板经 /provision 预置到工作区 scripts/）
 │   ├── init_workspace.py  #   工作区初始化脚手架
 │   └── w_bottom_screen.py #   W底放量筛选（--plan 列清单 / --data 判形态出报告）
 ├── .agents/skills/feishen-trading-logic/
 │      # 飞神交易逻辑 Markdown 资产（SKILL / 规则卡 / 别名字典；随插件分发，面板不依赖目标工程拥有 skill）
-└── lib/client.js          # 客户端 bundle：技能注册表 + 通用表单引擎 + 投递
+├── lib/client.js          # 客户端 bundle：技能注册表 + 通用表单引擎 + 投递 + 内嵌 Research Hub
+└── lib/research-hub-ui.js # Research Hub UI 真源（经 scripts/build_research_hub_client.mjs 内嵌）
 ```
 
 ---

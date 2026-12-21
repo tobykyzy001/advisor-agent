@@ -124,7 +124,7 @@ import json
 import math
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from statistics import median, pstdev
@@ -212,6 +212,14 @@ class WatchItem:
     name: str = ""
     market: str = "A"
     note: str = ""
+    added_at: str = ""
+    source: str = ""
+    extras: dict[str, str] = field(default_factory=dict)
+
+    def watch_meta(self) -> dict:
+        meta = {"added_at": self.added_at, "source": self.source}
+        meta.update(self.extras)
+        return meta
 
 
 @dataclass
@@ -270,6 +278,24 @@ _ITEM_KEY = re.compile(r"^\s*-\s+ts_code:\s*(.+?)\s*$")
 # 子键行：任意缩进（≥1 空格）都收——标准格式为 2 空格（与 PyYAML safe_dump 同风格，
 # 量化核心 save_watchlist 写出的清单可直接读），也宽容兼容旧 4 空格手编格式。
 _KEY = re.compile(r"^\s+(\w+):\s*(.*)$")
+_WATCH_FIXED_KEYS = {"ts_code", "name", "market", "note", "added_at", "source"}
+
+
+def _watch_from_cur(cur: dict[str, str]) -> WatchItem:
+    extras = {
+        key: value
+        for key, value in cur.items()
+        if key not in _WATCH_FIXED_KEYS and value != ""
+    }
+    return WatchItem(
+        ts_code=cur.get("ts_code", "").strip(),
+        name=cur.get("name", "").strip(),
+        market=cur.get("market", "A").strip() or "A",
+        note=cur.get("note", "").strip(),
+        added_at=cur.get("added_at", "").strip(),
+        source=cur.get("source", "").strip(),
+        extras=extras,
+    )
 
 
 def load_watchlist(path: Path | None = None) -> list[WatchItem]:
@@ -286,24 +312,14 @@ def load_watchlist(path: Path | None = None) -> list[WatchItem]:
         m = _ITEM_KEY.match(ln)
         if m:
             if cur is not None:
-                items.append(WatchItem(
-                    ts_code=cur.get("ts_code", "").strip(),
-                    name=cur.get("name", "").strip(),
-                    market=cur.get("market", "A").strip() or "A",
-                    note=cur.get("note", "").strip(),
-                ))
+                items.append(_watch_from_cur(cur))
             cur = {"ts_code": m.group(1).strip().strip('"').strip("'")}
             continue
         km = _KEY.match(ln)
         if km and cur is not None:
             cur[km.group(1)] = km.group(2).strip().strip('"').strip("'")
     if cur is not None:
-        items.append(WatchItem(
-            ts_code=cur.get("ts_code", "").strip(),
-            name=cur.get("name", "").strip(),
-            market=cur.get("market", "A").strip() or "A",
-            note=cur.get("note", "").strip(),
-        ))
+        items.append(_watch_from_cur(cur))
     return [it for it in items if it.ts_code]
 
 
@@ -632,6 +648,48 @@ def build_target(decisions: list[Decision], current: set[str], p: StrategyParams
     return target
 
 
+def _target_slot_sources(
+    decisions: list[Decision], current: set[str], p: StrategyParams, target: list[str]
+) -> dict[str, str]:
+    """按 build_target 的同一顺序回填入选通道，仅用于结构化快照展示。"""
+    rank_fast, rank_slow = rank_fast_slow(decisions)
+    fast_top = sorted(
+        [d.ts_code for d in decisions if 0 < d.rank_fast],
+        key=lambda s: (rank_fast[s], s),
+    )
+    slow_top = sorted(
+        [d.ts_code for d in decisions if 0 < d.rank_slow],
+        key=lambda s: (rank_slow[s], s),
+    )
+    target_set = set(target)
+    labels: dict[str, str] = {}
+    for code in sorted(current):
+        if code in target_set and (
+            (code in rank_fast and rank_fast[code] <= p.buffer_rank)
+            or (code in rank_slow and rank_slow[code] <= p.buffer_rank)
+        ):
+            labels[code] = "老仓Buffer24"
+
+    def assign(seq: list[str], label: str) -> None:
+        for code in seq:
+            if len(labels) >= p.max_positions:
+                break
+            if code in labels or code not in target_set:
+                continue
+            labels[code] = label
+
+    assign(fast_top[: p.fast_top], "快榜Top8")
+    if len(labels) < p.max_positions:
+        assign(slow_top[: p.slow_top], "慢榜Top8")
+    if len(labels) < p.max_positions:
+        assign(fast_top, "快榜续扫")
+    if len(labels) < p.max_positions:
+        assign(slow_top, "慢榜续扫")
+    for code in target:
+        labels.setdefault(code, "续扫")
+    return labels
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # 持仓状态读写（output/momentum/state.json）
 # ═══════════════════════════════════════════════════════════════════════════
@@ -790,7 +848,9 @@ def early_rt_rebalance_warning(
 
 
 def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
-         out_dir: Path, write_plan: bool = True, store_dir: Path = Path("output/quotes-store")) -> int:
+         out_dir: Path, write_plan: bool = True,
+         store_dir: Path = Path("output/quotes-store"),
+         json_path: Path | None = None) -> int:
     try:
         items = load_watchlist(watchlist_path)
     except FileNotFoundError as e:
@@ -1145,6 +1205,126 @@ def _run(watchlist_path: Path, state_path: Path | None, p: StrategyParams,
         "target": target,
         "positions": new_positions,
     }
+
+    # 结构化只读快照：全池明细 + 老仓保留/剔除原因，供 Research Hub 直接消费；
+    # 原有 stdout / Markdown 报告 / state 回写语义保持不变。
+    removed_details: list[dict] = []
+    for code in removed:
+        d = dm.get(code)
+        if no_signal:
+            why = "数据覆盖率不足 fail-closed，按兜底规则全退现金"
+        elif d is None:
+            why = "不在本期观察池（已移出清单或库内无数据）"
+        elif not d.qualified:
+            why = "过滤不合格：" + "；".join(d.filter_reasons)
+        else:
+            why = (
+                f"快榜第 {d.rank_fast} / 慢榜第 {d.rank_slow}，"
+                f"均跌出前 {p.buffer_rank} 名缓冲"
+            )
+        removed_details.append({
+            "ts_code": code,
+            "name": d.name if d else "",
+            "rank_fast": d.rank_fast if d else 0,
+            "rank_slow": d.rank_slow if d else 0,
+            "reason": why,
+        })
+    slot_sources = _target_slot_sources(decisions, current, p, target)
+    watch_meta_map = {it.ts_code: it.watch_meta() for it in items}
+    snapshot_decisions: list[dict] = []
+    for d in decisions:
+        row = d.to_dict()
+        in_current = d.ts_code in current
+        in_target = d.ts_code in set(target)
+        if in_current and not in_target:
+            action_tag = "zero_out"
+        elif in_target and not in_current:
+            action_tag = "NEW_ENTRY"
+        elif in_target:
+            action_tag = "KEEP"
+        elif d.qualified:
+            action_tag = "WATCH"
+        else:
+            action_tag = "FILTERED"
+        remove_reason = ""
+        if in_current and not in_target:
+            matched = next(
+                (item["reason"] for item in removed_details if item["ts_code"] == d.ts_code),
+                "",
+            )
+            remove_reason = matched
+        row.update({
+            "ma20": round(d.ma20, 2),
+            "ma60": round(d.ma60, 2),
+            "in_current_holding": in_current,
+            "in_current": in_current,
+            "in_target": in_target,
+            "action_tag": action_tag,
+            "remove_reason": remove_reason,
+            "slot_source": slot_sources.get(d.ts_code, ""),
+            "watch_meta": watch_meta_map.get(d.ts_code, {}),
+        })
+        snapshot_decisions.append(row)
+    snapshot = {
+        "schema_version": 1,
+        "strategy": "stock_momentum",
+        "as_of": signal_date,
+        "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "signal": signal,
+        "coverage": round(coverage, 4),
+        "rt_bar_count": len(rt_codes),
+        "rt_codes": rt_codes,
+        "pool_size": total,
+        "regime": regime,
+        "regime_median_mom60": round(
+            median([d.mom60 for d in decisions if d.has_history]), 4
+        ) if any(d.has_history for d in decisions) else None,
+        "market_guard_enabled": bool(p.market_guard),
+        "prev_rebalance_date": prev_as_of_str,
+        "days_since_prev_rebalance": days_since_prev,
+        "weekly_guard_triggered": bool(weekly_warn),
+        "clean_summary": {
+            "bj": sum(1 for d in decisions if _is_bj(d.ts_code)),
+            "st": sum(1 for d in decisions if _is_st(d.name)),
+            "paused": sum(1 for d in decisions if d.is_paused),
+            "sub_new": sum(
+                1 for d in decisions
+                if d.has_history and p.min_list_days > 0
+                and d.list_span_days < p.min_list_days
+            ),
+            "low_liquidity": sum(
+                1 for d in decisions
+                if d.has_history and p.min_avg_amount > 0
+                and d.avg_amount20 < p.min_avg_amount
+            ),
+        },
+        "vol_target": {
+            "enabled": bool(p.use_vol_target and p.vol_target > 0),
+            "target_vol": p.vol_target,
+            "realized_vol": round(realized_vol, 4) if realized_vol is not None else None,
+            "vol_scale": round(vol_scale, 4),
+            "vol_source": vol_source,
+            "vol_days": vol_days,
+            "vol_basket": vol_basket,
+            "base_single_weight": round(base_weight, 6),
+            "effective_single_weight": round(weight, 6),
+            "equity_pct": round(equity_pct, 4),
+            "cash_pct": round(cash_pct, 4),
+        },
+        "params": asdict(p),
+        "diff": {
+            "kept": sorted(current & set(target)),
+            "added": added,
+            "removed": removed_details,
+        },
+        "decisions": snapshot_decisions,
+    }
+    if json_path is not None:
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_json = str(json_path) + ".tmp"
+        with open(tmp_json, "w", encoding="utf-8") as fh:
+            json.dump(snapshot, fh, ensure_ascii=False, indent=2)
+        os.replace(tmp_json, json_path)
     if state_path and write_plan:
         save_state(state_path, new_state)
 
@@ -1169,6 +1349,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="仅诊断：打印观察仓清单与库内每只状态（不取数、不计算）")
     ap.add_argument("--dry-run", action="store_true",
                     help="只读快照模式：正常产出报告，但不回写 state.json（周中查看排名用）")
+    ap.add_argument("--json", default=None,
+                    help="将全池结构化只读快照原子写入指定 JSON 路径")
     ap.add_argument("--out-dir", default="output/momentum",
                     help="信号报告输出目录（默认 output/momentum）")
     ap.add_argument("--store", default="output/quotes-store",
@@ -1253,7 +1435,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     state_path = Path(args.state) if args.state else Path("output/momentum/state.json")
     return _run(Path(args.watchlist), state_path, p, Path(args.out_dir),
-                write_plan=write_plan, store_dir=Path(args.store))
+                write_plan=write_plan, store_dir=Path(args.store),
+                json_path=Path(args.json) if args.json else None)
 
 
 if __name__ == "__main__":

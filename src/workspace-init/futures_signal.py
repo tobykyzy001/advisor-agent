@@ -1474,6 +1474,35 @@ def diff_states(prev_state: dict | None, items: list[dict]) -> list[str]:
     return changes or ["较上期无显著方向或仓位变动。"]
 
 
+def build_sector_summary(items: list[dict]) -> list[dict]:
+    """按七大板块汇总多空计数、均值综合分与均值 Carry_EMA20（%）。"""
+    order = ["贵金属", "有色", "黑色", "能化", "新能源", "农产品", "航运"]
+    grouped: dict[str, list[dict]] = {name: [] for name in order}
+    for item in items:
+        grouped.setdefault(item.get("sector", "其他"), []).append(item)
+    rows: list[dict] = []
+    for sector in order + [name for name in grouped if name not in order]:
+        members = grouped.get(sector) or []
+        if not members and sector not in order:
+            continue
+        carries = [
+            float(item["carry_ema20_pct"])
+            for item in members
+            if item.get("carry_ema20_pct") is not None
+        ]
+        scores = [float(item.get("composite") or 0.0) for item in members]
+        rows.append({
+            "sector": sector,
+            "count": len(members),
+            "long_count": sum(1 for item in members if item.get("composite_dir") == "多"),
+            "short_count": sum(1 for item in members if item.get("composite_dir") == "空"),
+            "neutral_count": sum(1 for item in members if item.get("composite_dir") == "中性"),
+            "mean_composite": round(statistics.mean(scores), 4) if scores else None,
+            "mean_carry_ema20": round(statistics.mean(carries), 4) if carries else None,
+        })
+    return rows
+
+
 def _fmt(v: float | None, fmt_str: str = "{:+.2f}", na: str = "—") -> str:
     if v is None or (isinstance(v, float) and math.isnan(v)):
         return na
@@ -2075,6 +2104,9 @@ def main(argv: list[str] | None = None) -> int:
         "params": params,
         "report_path": str(report_path),
         "items": items,
+        "skipped": [{"code": code, "reason": why} for code, why in skipped],
+        "changes": changes,
+        "sector_summary": build_sector_summary(items),
     }
     if not args.dry_run:
         save_state(state_file, state_payload)
