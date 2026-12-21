@@ -33,7 +33,7 @@ Phase 2 在 Phase 1 窗口上接通「动量」「期货CTA」「实盘账本」
 
 | jobKey | 时间 | 动作 |
 | --- | --- | --- |
-| `stage1` | 08:00:00 | `hub_cli stage1` 冻结 |
+| `stage1` | 09:00:00 | `hub_cli stage1` 冻结 |
 | `stage2` | 09:25:02 | `hub_cli stage2` 抓实时腾讯竞价 |
 | `momentum_intraday` | 14:45:00 | `hub_cli momentum-sync --mode preview --fetch-remote`，恒 `--dry-run` |
 | `daily_close_sync` | 17:35:00 | `hub_cli close-sync --fetch-remote`：正式日线刷库、动量收盘快照、期货日终只读快照 |

@@ -6,7 +6,7 @@
 
 本仓库同时也是一个可开源的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）第三方插件，在 DSH Web GUI **侧边栏**提供常驻「投研工具」入口，以**表单化**方式调用投顾 skill —— 点击即运行「拉数据 → 分析 → LLM 分析」流水线，把命令行式的 skill 变成可点击、可输参数的图形交互页。
 
-同时提供独立的 **Research Hub** 主面板：双阶段状态灯（08:00:00 冻结 / 09:25:02 纯 Python 抓竞价）、亮/暗主题、题材催化 / 动量 / 期货CTA / 实盘账本四个一级 Tab、全池零折行阈值诊断表与沙盒调参抽屉。Phase 1 已接通题材催化的两阶段运行时和 2026-12-21 后量子密码真实截面回放；Phase 2 接通双轨动量、38 品种期货 CTA、实盘账本、工作区选择、手动 Stage 1/2、旧面板产物导入与全局 Dry-Run 演练。
+同时提供独立的 **Research Hub** 主面板：双阶段状态灯（09:00:00 冻结 / 09:25:02 纯 Python 抓竞价）、亮/暗主题、题材催化 / 动量 / 期货CTA / 实盘账本四个一级 Tab、全池零折行阈值诊断表与沙盒调参抽屉。Phase 1 已接通题材催化的两阶段运行时和 2026-12-21 后量子密码真实截面回放；Phase 2 接通双轨动量、38 品种期货 CTA、实盘账本、工作区选择、手动 Stage 1/2、旧面板产物导入与全局 Dry-Run 演练。
 
 ---
 
@@ -54,12 +54,12 @@ pnpm exec dsh plugin --profile web add advisor-agent
 
 ### Research Hub（Phase 1）
 
-- 宿主在进程内按 `Asia/Shanghai` 定时：交易日 `08:00:00` 拉起 `stage1` 冻结盘前计划与 T-1 历史；`09:25:02` 拉起 `stage2`，纯 Python 抓竞价并运行确定性引擎。错过窗口不迟到补跑，失败由状态灯与详情显示。
+- 宿主在进程内按 `Asia/Shanghai` 定时：交易日 `09:00:00` 拉起 `stage1` 冻结盘前计划与 T-1 历史；`09:25:02` 拉起 `stage2`，纯 Python 抓竞价并运行确定性引擎。错过窗口不迟到补跑，失败由状态灯与详情显示。
 - 运行产物全部写目标工作区 `output/research-hub/runs/YYYY-MM-DD/`（`stage1.json` / `auction_snapshot.json` / `result.json` / `status.json`）。Stage 2 校验 Stage 1 哈希，竞价缺失或冻结快照被改会直接拒绝。
 - 首次打开 Research Hub 会自动把当前工作区绑定到 `researchHubWorkspace`，可在设置卡片修改；绑定后即使页面未打开，定时任务也会写该工作区。
 - `NO_ANCHOR_CONSENSUS` 仍输出池内全部候选的 `candidate_diagnostics`（排名、综合分、分项贡献、六道门槛实际值/阈值/通过状态），但不产生买点，`picks` 保持 `[]`。
 - 回放联调：内置真实截面夹具 `src/research-hub/replays/2026-12-21.json`；面板点「载入回放」会写入回放基线，点「沙盒调参」只重算副本，不改基线。实现与数据口径见 [docs/research_hub_phase1.md](./docs/research_hub_phase1.md)。
-- Phase 2：四个工作日定时任务（08:00 / 09:25:02 / 14:45 / 17:35）；动量与期货恒 `--dry-run`，账本只追加不可变流水；顶栏可切换目标工作区，Dry-Run 默认开启并把手动测试写入 `output/research-hub/_dryrun/`。完整实现、写入口与验收见 [docs/research_hub_phase2.md](./docs/research_hub_phase2.md)。
+- Phase 2：四个工作日定时任务（09:00 / 09:25:02 / 14:45 / 17:35）；动量与期货恒 `--dry-run`，账本只追加不可变流水；顶栏可切换目标工作区，Dry-Run 默认开启并把手动测试写入 `output/research-hub/_dryrun/`。完整实现、写入口与验收见 [docs/research_hub_phase2.md](./docs/research_hub_phase2.md)。
 
 ### 已接入 skill
 

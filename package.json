@@ -18,6 +18,7 @@
     ".agents/skills/etf-rotation/",
     ".agents/skills/stock-valuation/",
     ".agents/skills/portfolio-tracker/references/holdings-template.yaml",
+    ".agents/skills/portfolio-tracker/",
     "lib/client.js",
     "cordis.patch.yml",
     "README.md",

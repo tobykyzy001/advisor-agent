@@ -6,10 +6,12 @@ from pathlib import Path
 
 from src.quantify.theme_catalyst.hub_runtime import (
     FrozenStageInvalid,
+    HubRuntimeError,
     get_state,
     import_replay_fixture,
     load_fixture,
     payload_hash,
+    resolve_or_synthesize_plan,
     sandbox_replay,
     verify_stage1,
 )
@@ -23,8 +25,7 @@ class TestResearchHubReplay(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             result = import_replay_fixture(root, FIXTURE)
-            self.assertEqual(result["action"], "NO_ANCHOR_CONSENSUS")
-            self.assertEqual(result["anchors"], [])
+            self.assertEqual(result["action"], "ANCHOR_OK_NO_COMFORT_TARGET")
             self.assertEqual(result["picks"], [])
             diagnostics = result["candidate_diagnostics"]
             self.assertEqual(len(diagnostics), 4)
@@ -36,9 +37,14 @@ class TestResearchHubReplay(unittest.TestCase):
             self.assertEqual(result["diagnostic_summary"]["pool_size"], 4)
             for item in diagnostics:
                 self.assertFalse(item["eligible_for_pick"])
-                self.assertEqual(item["primary_blocking_reason"], "ANCHOR_CONFIRMED")
                 self.assertEqual(len(item["checks"]), 6)
                 self.assertIsNotNone(item["composite_score"])
+            self.assertTrue(result["anchors"])
+            anchor_types = {item["anchor_type"] for item in result["anchors"]}
+            self.assertIn("elastic_20cm_leader", anchor_types)
+            self.assertIn("tier_resonance", anchor_types)
+            self.assertIn("过热超出舒适区", result["reason"])
+            self.assertIn("中军高开未达右侧阈值", result["reason"])
 
             by_code = {item["ts_code"]: item for item in diagnostics}
             # 真实09:25截面：格尔软件高开4.59%但竞价额/昨额仅2.47%，未达8%的锚点量能线。
@@ -46,9 +52,13 @@ class TestResearchHubReplay(unittest.TestCase):
             self.assertAlmostEqual(
                 by_code["603232.SH"]["auc_to_prev_ratio"], 0.0247, places=4
             )
-            self.assertFalse(
+            self.assertTrue(
                 by_code["603232.SH"]["checks"]["anchor_confirmed"]["passed"]
             )
+            self.assertTrue(
+                by_code["002268.SZ"]["checks"]["auction_volume"]["passed"]
+            )
+            self.assertAlmostEqual(by_code["002268.SZ"]["robust_auc_ratio"], 0.0567, places=4)
             self.assertFalse(
                 by_code["688489.SH"]["checks"]["open_in_comfort_range"]["passed"]
             )
@@ -65,7 +75,7 @@ class TestResearchHubReplay(unittest.TestCase):
                 root, fixture_dir=FIXTURE.parent, trade_date="2026-12-21"
             )
             self.assertEqual(state["active"]["mode"], "replay")
-            self.assertEqual(state["active"]["result"]["action"], "NO_ANCHOR_CONSENSUS")
+            self.assertEqual(state["active"]["result"]["action"], "ANCHOR_OK_NO_COMFORT_TARGET")
             self.assertEqual(state["active"]["status"]["stages"]["stage1"]["state"], "done")
             self.assertEqual(state["active"]["status"]["stages"]["stage2"]["state"], "done")
             self.assertEqual(fixture["trade_date"], "2026-12-21")
@@ -100,7 +110,7 @@ class TestResearchHubReplay(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             baseline = import_replay_fixture(root, FIXTURE)
-            self.assertEqual(baseline["action"], "NO_ANCHOR_CONSENSUS")
+            self.assertEqual(baseline["action"], "ANCHOR_OK_NO_COMFORT_TARGET")
             directory = root / "output/research-hub/runs/2026-12-21"
             before = {
                 name: payload_hash(json.loads((directory / name).read_text(encoding="utf-8")))
@@ -126,7 +136,7 @@ class TestResearchHubReplay(unittest.TestCase):
             }
             self.assertEqual(before, after)
             state = get_state(root, fixture_dir=FIXTURE.parent)
-            self.assertEqual(state["active"]["result"]["action"], "NO_ANCHOR_CONSENSUS")
+            self.assertEqual(state["active"]["result"]["action"], "ANCHOR_OK_NO_COMFORT_TARGET")
             self.assertEqual(state["active"]["result"]["picks"], [])
 
     def test_builtin_fixture_is_available_read_only_before_runtime_write(self) -> None:
@@ -135,8 +145,26 @@ class TestResearchHubReplay(unittest.TestCase):
             state = get_state(root, fixture_dir=FIXTURE.parent)
             self.assertEqual(state["selected_date"], "2026-12-21")
             self.assertEqual(state["active"]["mode"], "builtin_replay")
-            self.assertEqual(state["active"]["result"]["action"], "NO_ANCHOR_CONSENSUS")
+            self.assertEqual(state["active"]["result"]["action"], "ANCHOR_OK_NO_COMFORT_TARGET")
             self.assertFalse((root / "output/research-hub").exists())
+
+    def test_stage1_plan_resolves_from_existing_stage1_without_plan_file(self) -> None:
+        fixture = load_fixture(FIXTURE)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = root / "output/research-hub/runs/2026-12-21"
+            run.mkdir(parents=True)
+            (run / "stage1.json").write_text(
+                json.dumps(fixture["stage1"], ensure_ascii=False), encoding="utf-8"
+            )
+            plan = resolve_or_synthesize_plan(root, "2026-12-21")
+            self.assertEqual(plan["event"]["theme_id"], "post_quantum_security")
+            self.assertEqual(len(plan["theme_meta"]["members"]), 4)
+            self.assertFalse((root / "output/research-hub/plans").exists())
+        with tempfile.TemporaryDirectory() as empty, self.assertRaisesRegex(
+            HubRuntimeError, "尚未生成 2026-12-21 的盘前题材计划"
+        ):
+            resolve_or_synthesize_plan(empty, "2026-12-21")
 
 
 if __name__ == "__main__":

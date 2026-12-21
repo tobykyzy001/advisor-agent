@@ -156,6 +156,7 @@ export const RESEARCH_HUB_LEDGER_ENDPOINT = '/plugins/advisor-agent/research-hub
 export const RESEARCH_HUB_STAGE_ENDPOINT = '/plugins/advisor-agent/research-hub/stage'
 export const RESEARCH_HUB_IMPORT_LEGACY_ENDPOINT = '/plugins/advisor-agent/research-hub/import-legacy'
 export const RESEARCH_HUB_PROBE_ENDPOINT = '/plugins/advisor-agent/research-hub/probe-workspaces'
+export const RESEARCH_HUB_SCHEDULED_SESSION_ENDPOINT = '/plugins/advisor-agent/research-hub/scheduled-session'
 const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url))
 const RESEARCH_HUB_FIXTURE_DIR = join(PLUGIN_ROOT, 'src', 'research-hub', 'replays')
 const RESEARCH_HUB_PYTHON = process.env.RESEARCH_HUB_PYTHON || 'python3'
@@ -188,6 +189,8 @@ const PROVISION_ASSETS = new Map([
   ['output/etf-rotation/etf-map.yaml', ETF_MAP_PATH],
   ['scripts/transcribe_video.py', TRANSCRIBE_PATH],
   ['scripts/manage_watchlist.py', WATCHLIST_PATH],
+  ['scripts/manage_holdings.py', join(PLUGIN_ROOT, '.agents', 'skills', 'portfolio-tracker', 'scripts', 'manage_holdings.py')],
+  ['scripts/portfolio-tracker/SKILL.md', join(PLUGIN_ROOT, '.agents', 'skills', 'portfolio-tracker', 'SKILL.md')],
   ['scripts/prosperity_state.py', PROSPERITY_STATE_PATH],
   ['scripts/feishen-trading-logic/SKILL.md', FEISHEN_SKILL_PATH],
   ['scripts/feishen-trading-logic/feishen-rulebook.md', FEISHEN_RULEBOOK_PATH],
@@ -560,7 +563,7 @@ function runResearchHubCli(workspaceRoot, args, logger = console, timeoutMs = 45
 
 function stageTargetDate(tradeDate, stage) {
   const [year, month, day] = tradeDate.split('-').map(Number)
-  const [hour, minute, second] = (stage === 'stage1' ? '08:00:00' : '09:25:02').split(':').map(Number)
+  const [hour, minute, second] = (stage === 'stage1' ? '09:00:00' : '09:25:02').split(':').map(Number)
   return new Date(Date.UTC(year, month - 1, day, hour - 8, minute, second))
 }
 
@@ -580,6 +583,14 @@ function decorateResearchHubState(state, settings, scheduler) {
     python: RESEARCH_HUB_PYTHON,
     enabled: Boolean(scheduler),
   }
+  const scheduledWorkspace = config.researchHubWorkspace || process.cwd()
+  const scheduledDate = state.selected_date || state.phase2_replay_date || null
+  state.scheduled_session = scheduler && typeof scheduler.getDispatchState === 'function' && scheduledDate
+    ? scheduler.getDispatchState(scheduledWorkspace, scheduledDate)
+    : null
+  state.scheduled_pending = scheduler && typeof scheduler.getPendingSessionTask === 'function'
+    ? scheduler.getPendingSessionTask(scheduledWorkspace)
+    : null
   const active = state.active
   const selected = state.selected_date
   if (!active || !selected || typeof selected !== 'string') return state
@@ -587,7 +598,7 @@ function decorateResearchHubState(state, settings, scheduler) {
   if (!active.status.stages) active.status.stages = {}
   const stages = active.status.stages
   for (const stage of ['stage1', 'stage2']) {
-    const label = stage === 'stage1' ? '08:00 冻结' : '09:25:02 竞价'
+    const label = stage === 'stage1' ? '09:00 冻结' : '09:25:02 竞价'
     const current = stages[stage]
     if (current && ['done', 'error'].includes(current.state)) continue
     const scheduled = stageTargetDate(selected, stage)
@@ -611,7 +622,7 @@ function decorateResearchHubState(state, settings, scheduler) {
         state: 'pending',
         at: scheduled.toISOString(),
         label,
-        detail: stage === 'stage1' ? `等待 ${selected} 08:00:00 冻结` : `等待 ${selected} 09:25:02 抓竞价`,
+        detail: stage === 'stage1' ? `等待 ${selected} 09:00:00 冻结` : `等待 ${selected} 09:25:02 抓竞价`,
       }
     }
   }
@@ -860,6 +871,57 @@ export function createResearchHubProbeHandler() {
   }
 }
 
+export function createResearchHubScheduledSessionHandler(settings, scheduler, logger = console) {
+  return async (req, res) => {
+    if (!localRequestAllowed(req, res)) return
+    if (!['GET', 'POST'].includes(req.method)) {
+      jsonResponse(res, 405, { error: 'method not allowed' })
+      return
+    }
+    if (!scheduler) {
+      jsonResponse(res, 503, { error: 'Research Hub 调度器未挂载' })
+      return
+    }
+    try {
+      if (req.method === 'GET') {
+        const workspaceRoot = hubWorkspaceFromRequest(req, null, settings)
+        const url = new URL(req.url || '/', 'http://localhost')
+        const date = url.searchParams.get('date') || null
+        jsonResponse(res, 200, {
+          task: scheduler.getPendingSessionTask(workspaceRoot),
+          dispatch: scheduler.getDispatchState(workspaceRoot, date),
+          dryRunPolicy: 'scheduled_tasks_always_formal',
+        })
+        return
+      }
+      const body = await readJsonBody(req)
+      const workspaceRoot = resolveWorkspaceRoot(body.workspaceRoot)
+      if (body.action === 'claim') {
+        const result = await scheduler.claimScheduledSession(workspaceRoot, {
+          stage: body.stage || null,
+          tradeDate: body.tradeDate || null,
+        })
+        jsonResponse(res, 200, { ...result, dryRunPolicy: 'scheduled_tasks_always_formal' })
+        return
+      }
+      if (body.action === 'report') {
+        if (!body.tradeDate || !body.stage || !body.sessionId) {
+          throw new Error('report 需要 tradeDate / stage / sessionId')
+        }
+        const dispatch = await scheduler.reportScheduledSession(
+          workspaceRoot, body.tradeDate, body.stage, body.sessionId,
+        )
+        jsonResponse(res, 200, { ok: true, dispatch })
+        return
+      }
+      throw new Error('scheduled-session action 仅支持 claim / report')
+    } catch (error) {
+      logger.warn?.(`[research-hub] scheduled-session: ${error instanceof Error ? error.message : error}`)
+      jsonResponse(res, 400, { error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+}
+
 function mount(ctx, config = {}) {
   const logger = ctx.logger ?? console
   const base = publicConfig(config)
@@ -1096,6 +1158,14 @@ function mount(ctx, config = {}) {
           handler: createResearchHubProbeHandler(),
         }),
         'advisor-agent: research hub workspace probe endpoint',
+      )
+      httpCtx.effect(
+        () => httpCtx.webServer.register({
+          kind: 'exact',
+          path: RESEARCH_HUB_SCHEDULED_SESSION_ENDPOINT,
+          handler: createResearchHubScheduledSessionHandler(settings, hubScheduler, logger),
+        }),
+        'advisor-agent: research hub scheduled session endpoint',
       )
     })
   } else {

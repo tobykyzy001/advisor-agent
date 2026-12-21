@@ -7,7 +7,10 @@ from __future__ import annotations
 output/research-hub/momentum/ 或临时目录。
 """
 
+import csv
+import re
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -269,9 +272,20 @@ def sync_momentum(
         "stock_momentum": stock,
         "etf_rotation": etf,
     }
+    baseline = read_workspace_momentum_baseline(root)
+    has_baseline = bool(
+        baseline["confirmed"]["stock"]
+        or baseline["confirmed"]["etf"]
+        or baseline["watchlist_pool"]["count"]
+        or baseline["etf_pool"]["count"]
+    )
     if status in {"ok", "partial"}:
+        _attach_baseline(snapshot, baseline)
         atomic_write_json(hub / "latest.json", snapshot)
         atomic_write_json(hub / "history" / f"{as_of}.json", snapshot)
+        return snapshot
+    if status == "empty" and has_baseline:
+        return baseline_only_momentum(baseline, gaps)
     return snapshot
 
 
@@ -298,42 +312,320 @@ def empty_momentum(reason: str | None = None) -> dict:
             "尚未生成 ETF 轮动快照",
             guidance="先运行 etf-rotation 的 pool-build，再刷新共享行情库。",
         ),
+        "confirmed": {"stock": None, "etf": None},
+        "watchlist_pool": {"count": 0, "items": [], "ps_groups": {}, "ps_group_rows": []},
     }
+
+
+def _normalize_code(code: str) -> str:
+    value = str(code or "").strip().upper()
+    for old, new in ((".XSHG", ".SH"), (".XSHE", ".SZ")):
+        if value.endswith(old):
+            return value[: -len(old)] + new
+    return value
+
+
+def _read_simple_yaml_items(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    items: list[dict] = []
+    current: dict | None = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        start = re.match(r"^\s*-\s+([^:#]+):\s*(.*)$", line)
+        if start:
+            if current is not None:
+                items.append(current)
+            current = {start.group(1).strip(): start.group(2).strip().strip("\"'")}
+            continue
+        pair = re.match(r"^\s+([^:#]+):\s*(.*)$", line)
+        if pair and current is not None:
+            current[pair.group(1).strip()] = pair.group(2).strip().strip("\"'")
+    if current is not None:
+        items.append(current)
+    return [item for item in items if item.get("ts_code")]
+
+
+def _read_quote_snapshot(root: Path, ts_code: str) -> dict:
+    path = root / "output" / "quotes-store" / f"{ts_code}.csv"
+    result = {
+        "latest_close": None,
+        "latest_date": None,
+        "pct_chg_1d": None,
+        "mom20": None,
+        "quote_status": "missing",
+    }
+    if not path.is_file():
+        return result
+    try:
+        with path.open("r", encoding="utf-8", newline="") as fh:
+            rows = list(csv.DictReader(fh))
+    except OSError:
+        return result
+    rows = [row for row in rows if str(row.get("trade_date") or "").strip()]
+    if not rows:
+        return result
+    rows.sort(key=lambda row: str(row["trade_date"]))
+    last = rows[-1]
+    try:
+        result["latest_close"] = float(last.get("close"))
+    except (TypeError, ValueError):
+        return result
+    raw_date = str(last["trade_date"])
+    try:
+        parsed = datetime.strptime(raw_date[:10], "%Y%m%d" if len(raw_date) >= 8 and raw_date[:8].isdigit() else "%Y-%m-%d").date()
+        result["latest_date"] = parsed.isoformat()
+        result["quote_status"] = "ok" if (today_shanghai() - parsed).days <= 10 else "stale"
+    except ValueError:
+        result["latest_date"] = raw_date
+        result["quote_status"] = "stale"
+    try:
+        result["pct_chg_1d"] = float(last["pct_chg"]) if last.get("pct_chg") not in {None, ""} else None
+    except (TypeError, ValueError):
+        pass
+    if len(rows) >= 21:
+        try:
+            base = float(rows[-21]["close"])
+            if base > 0:
+                result["mom20"] = round(result["latest_close"] / base - 1.0, 6)
+        except (TypeError, ValueError, ZeroDivisionError):
+            pass
+    return result
+
+
+def _watch_item_with_quote(root: Path, raw: dict) -> dict:
+    extras = {
+        key: value for key, value in raw.items()
+        if key not in {"ts_code", "name", "market", "note", "added_at", "source"}
+    }
+    code = str(raw.get("ts_code") or "").strip()
+    item = {
+        "ts_code": code,
+        "name": str(raw.get("name") or ""),
+        "market": str(raw.get("market") or "A"),
+        "note": str(raw.get("note") or ""),
+        "added_at": str(raw.get("added_at") or ""),
+        "source": str(raw.get("source") or ""),
+        "ps": str(raw.get("PS") or ""),
+        "extras": extras,
+    }
+    item.update(_read_quote_snapshot(root, code))
+    return item
+
+
+def read_workspace_momentum_baseline(root: str | Path) -> dict:
+    """纯只读扫描正式 state、观察仓、ETF 池与本地行情；任何个别缺口不抛错。"""
+    root = Path(root).resolve()
+    watch_path = root / "output" / "watchlist" / "watchlist.yaml"
+    pool_path = root / "output" / "etf-rotation" / "pool.yaml"
+    watch_items = [_watch_item_with_quote(root, raw) for raw in _read_simple_yaml_items(watch_path)]
+    pool_items = []
+    for raw in _read_simple_yaml_items(pool_path):
+        code = _normalize_code(raw.get("ts_code", ""))
+        item = {
+            "ts_code": code, "name": str(raw.get("name") or ""),
+            "note": str(raw.get("note") or ""),
+            "qdii": "QDII" in str(raw.get("note") or ""),
+        }
+        item.update(_read_quote_snapshot(root, code))
+        pool_items.append(item)
+    watch_by_code = {item["ts_code"]: item for item in watch_items}
+    pool_by_code = {item["ts_code"]: item for item in pool_items}
+
+    stock_state = read_json(root / "output" / "momentum" / "state.json")
+    stock_confirmed = None
+    stock_codes: set[str] = set()
+    if isinstance(stock_state, dict):
+        pos_map = {
+            str(pos.get("ts_code")): pos for pos in (stock_state.get("positions") or [])
+            if pos.get("ts_code")
+        }
+        ordered_codes = list(pos_map)
+        for code in stock_state.get("target") or []:
+            if code and code not in pos_map:
+                ordered_codes.append(str(code))
+        stock_codes = set(ordered_codes)
+        positions = []
+        for code in ordered_codes:
+            pos = pos_map.get(code, {})
+            meta = watch_by_code.get(code, {})
+            quote = _read_quote_snapshot(root, code)
+            positions.append({
+                "ts_code": code,
+                "name": meta.get("name") or "",
+                "weight": float(pos.get("weight") or 0.0),
+                "ps": meta.get("ps") or "",
+                "note": meta.get("note") or "",
+                "source": meta.get("source") or "",
+                "added_at": meta.get("added_at") or "",
+                **quote,
+            })
+        stock_confirmed = {
+            "source_path": "output/momentum/state.json",
+            "as_of": stock_state.get("as_of") or "",
+            "positions": positions,
+            "target": list(stock_state.get("target") or [p["ts_code"] for p in positions]),
+            "equity_pct": stock_state.get("equity_pct"),
+            "cash_pct": stock_state.get("cash_pct"),
+            "vol_scale": stock_state.get("vol_scale"),
+            "realized_vol": stock_state.get("realized_vol"),
+            "vol_source": stock_state.get("vol_source"),
+            "vol_target_enabled": stock_state.get("vol_target_enabled"),
+            "regime": stock_state.get("regime"),
+            "signal": stock_state.get("signal"),
+        }
+
+    etf_state = read_json(root / "output" / "etf-rotation" / "state.json")
+    etf_confirmed = None
+    if isinstance(etf_state, dict):
+        pos_map = {
+            _normalize_code(pos.get("ts_code")): pos for pos in (etf_state.get("positions") or [])
+            if pos.get("ts_code")
+        }
+        ordered_codes = list(pos_map)
+        for code in etf_state.get("target") or []:
+            code = _normalize_code(code)
+            if code and code not in pos_map:
+                ordered_codes.append(code)
+        positions = []
+        for code in ordered_codes:
+            pos = pos_map.get(code, {})
+            meta = pool_by_code.get(code, {})
+            quote = _read_quote_snapshot(root, code)
+            positions.append({
+                "ts_code": code,
+                "name": meta.get("name") or "",
+                "weight": float(pos.get("weight") or 0.0),
+                "note": meta.get("note") or "",
+                "qdii": bool(meta.get("qdii")),
+                **quote,
+            })
+        defensive = dict(etf_state.get("defensive") or {})
+        if defensive.get("ts_code"):
+            defensive["ts_code"] = _normalize_code(defensive["ts_code"])
+        if defensive.get("ts_code") == "511880.SH":
+            defensive.setdefault("name", "银华日利货币ETF")
+        etf_confirmed = {
+            "source_path": "output/etf-rotation/state.json",
+            "as_of": etf_state.get("as_of") or "",
+            "positions": positions,
+            "target": [_normalize_code(code) for code in (etf_state.get("target") or [])],
+            "equity_pct": etf_state.get("equity_pct"),
+            "cash_pct": etf_state.get("cash_pct"),
+            "defensive": defensive,
+            "k": etf_state.get("k"),
+            "buffer": etf_state.get("buffer"),
+            "signal": etf_state.get("signal"),
+        }
+
+    for item in watch_items:
+        item["in_confirmed_stock"] = item["ts_code"] in stock_codes
+    ps_counts: dict[str, int] = {}
+    for item in watch_items:
+        ps = item["ps"] or "未分组"
+        ps_counts[ps] = ps_counts.get(ps, 0) + 1
+    return {
+        "stock_state": stock_state if isinstance(stock_state, dict) else None,
+        "etf_state": etf_state if isinstance(etf_state, dict) else None,
+        "confirmed": {"stock": stock_confirmed, "etf": etf_confirmed},
+        "watchlist_pool": {
+            "count": len(watch_items),
+            "items": watch_items,
+            "ps_groups": ps_counts,
+            "ps_group_rows": [
+                {"ps": key, "count": value} for key, value in sorted(ps_counts.items())
+            ],
+        },
+        "etf_pool": {"count": len(pool_items), "items": pool_items},
+    }
+
+
+def _attach_baseline(snapshot: dict, baseline: dict, *, status: str | None = None) -> dict:
+    snapshot["confirmed"] = baseline["confirmed"]
+    snapshot["watchlist_pool"] = baseline["watchlist_pool"]
+    snapshot["etf_pool"] = baseline["etf_pool"]
+    if status:
+        snapshot["status"] = status
+    return snapshot
+
+
+def baseline_only_momentum(baseline: dict, gaps: list[str] | None = None) -> dict:
+    return _attach_baseline({
+        "schema_version": 1,
+        "status": "baseline_only",
+        "source_mode": "workspace_baseline",
+        "as_of": (
+            ((baseline.get("confirmed") or {}).get("stock") or {}).get("as_of")
+            or ((baseline.get("confirmed") or {}).get("etf") or {}).get("as_of")
+            or None
+        ),
+        "generated_at": shanghai_iso(),
+        "replay_available": True,
+        "gaps": gaps or [],
+        "guidance": "已展示正式已定组合与观察仓；预览排名待刷库补齐。",
+        "stock_momentum": _empty_track(
+            "尚无最新个股动量预览",
+            guidance="点击「本地重算」或「刷库并预览」生成只读预览。",
+        ),
+        "etf_rotation": _empty_track(
+            "尚无最新 ETF 轮动预览",
+            guidance="点击「本地重算」或「刷库并预览」生成只读预览。",
+        ),
+    }, baseline)
 
 
 def read_momentum(
     root: str | Path, *, allow_compute: bool = True, dry_run: bool = False
 ) -> dict:
     root = Path(root).resolve()
+    baseline = read_workspace_momentum_baseline(root)
+    has_baseline = bool(
+        baseline["confirmed"]["stock"]
+        or baseline["confirmed"]["etf"]
+        or baseline["watchlist_pool"]["count"]
+        or baseline["etf_pool"]["count"]
+    )
     hub = _hub_dir(root, dry_run)
     latest = read_json(hub / "latest.json")
     if isinstance(latest, dict) and latest.get("stock_momentum"):
         latest.setdefault("source_mode", "hub_snapshot")
         latest["replay_available"] = True
-        return latest
+        return _attach_baseline(latest, baseline)
     if dry_run:
         formal = read_json(_hub_dir(root, False) / "latest.json")
         if isinstance(formal, dict) and formal.get("stock_momentum"):
             formal["source_mode"] = "formal_readonly"
             formal["replay_available"] = True
-            return formal
+            return _attach_baseline(formal, baseline)
+        if has_baseline:
+            return baseline_only_momentum(
+                baseline,
+                ["演练模式尚无冻结预览快照；当前直接展示正式已定组合与观察仓只读基线。"],
+            )
         return empty_momentum("演练模式尚无冻结快照；不会自动重算或写正式 latest.json")
     if not allow_compute:
+        if has_baseline:
+            return baseline_only_momentum(baseline)
         return empty_momentum()
-    has_state = (root / "output" / "momentum" / "state.json").is_file() or (
-        (root / "output" / "etf-rotation" / "state.json").is_file()
-        and (root / "output" / "quotes-store").is_dir()
-    )
-    if not has_state:
+    has_local_inputs = (
+        (root / "output" / "watchlist" / "watchlist.yaml").is_file()
+        or (root / "output" / "etf-rotation" / "pool.yaml").is_file()
+    ) and (root / "output" / "quotes-store").is_dir()
+    if not has_local_inputs:
+        if has_baseline:
+            return baseline_only_momentum(
+                baseline, ["缺少共享行情库或池清单，暂不能生成排名预览；已展示只读基线。"]
+            )
         return empty_momentum()
     snapshot = sync_momentum(root, mode="preview", fetch_remote=False)
-    if snapshot.get("status") == "ok" or snapshot.get("status") == "partial":
+    if snapshot.get("status") in {"ok", "partial"}:
         snapshot["replay_available"] = True
-        return snapshot
-    # 两轨都失败时返回错误/空状态，保留真正缺口，不回退伪造数据。
-    if snapshot.get("status") == "empty":
-        snapshot["replay_available"] = True
-        return snapshot
+        return _attach_baseline(snapshot, baseline)
+    gaps = list(snapshot.get("gaps") or [])
+    if has_baseline:
+        gaps.append("策略排名预览未生成（常见原因：个别标的行情缺失或过期）；正式已定组合与观察仓仍可只读查看。")
+        return baseline_only_momentum(baseline, gaps)
     snapshot["replay_available"] = True
     return snapshot
 

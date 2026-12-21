@@ -24,6 +24,7 @@ import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from statistics import median
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -293,6 +294,22 @@ def build_memory_input(
         raise DataSourceError(f"{ts_code} T-1 成交额缺失")
     # Tushare daily.amount 单位为千元；引擎竞价额单位为万元。
     prev_day_amt_wan = prev_day_amt_wan / 10.0
+    recent_days = window[-20:]
+    recent_amounts: list[float] = []
+    for day in recent_days:
+        row = daily_by_date.get(day)
+        amount = _to_float(row.get("amount")) if row else None
+        if amount is not None and amount > 0:
+            recent_amounts.append(amount / 10.0)
+    median_amt_20d = (
+        float(median(recent_amounts))
+        if len(recent_days) == 20 and len(recent_amounts) == 20
+        else prev_day_amt_wan
+    )
+    ref_day_amt = min(
+        max(prev_day_amt_wan, 0.5 * median_amt_20d),
+        1.8 * median_amt_20d,
+    )
     return {
         "memory_input": {
             "ts_code": ts_code,
@@ -307,6 +324,8 @@ def build_memory_input(
             "trade_date": last_date,
             "prev_close": last_close,
             "prev_day_amt": round(prev_day_amt_wan, 4),
+            "median_amt_20d": round(median_amt_20d, 4),
+            "ref_day_amt": round(ref_day_amt, 4),
             "window_start": window[0],
             "window_end": window[-1],
             "window_trading_days": len(window),

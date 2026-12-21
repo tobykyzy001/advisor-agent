@@ -16,6 +16,9 @@ class EngineConfig:
     anchor_lock_ratio_min: float = 1.50          # 10cm一字板锚点最低封单占流通市值比 (%)
     anchor_high_open_min: float = 4.50           # 10cm非涨停强表态最低高开幅度 (%)
     anchor_auc_prev_ratio_min: float = 0.08      # 10cm非涨停强表态竞价占昨成交最低比例
+    anchor_robust_auc_ratio_min: float = 0.06    # 10cm强高开相对稳健参考成交额的最低竞价占比
+    elastic_anchor_open_min: float = 9.00        # 20cm弹性先锋独立领涨锚最低高开 (%)
+    large_auction_amt_min: float = 8000.0        # 单票大额竞价绝对承接线（万元）
     elastic_20cm_open_range: tuple[float, float] = (2.5, 8.8)   # 20cm舒适右侧击球高开区间 (%)
     core_10cm_open_range: tuple[float, float] = (1.8, 6.2)      # 10cm中军/轮动舒适击球高开区间 (%)
     min_entry_auc_prev_ratio: float = 0.05       # 跟随标的竞价成交额/昨日全天成交额下限
@@ -40,6 +43,8 @@ class AuctionBar:
     auction_amt: float           # 9:25 竞价成交额 (万元)
     prev_day_amt: float          # T-1 全天成交额 (万元)
     bid_lock_ratio: float = 0.0  # 若竞价涨停，封单金额占流通市值比例 (%)；未涨停为 0
+    ref_day_amt: float | None = None  # T-1 稳健参考成交额（万元）；缺省回退 prev_day_amt
+    is_backfill: bool = False    # 盘后回补的历史竞价截面（无买一队列）
 
 
 @dataclass
@@ -120,6 +125,19 @@ def _score_profile(member: dict, cfg: EngineConfig) -> dict | None:
     return None
 
 
+def _robust_auc_ratio(bar: AuctionBar) -> float:
+    return bar.auction_amt / max(bar.ref_day_amt or bar.prev_day_amt, 1.0)
+
+
+def _volume_gate(bar: AuctionBar, cfg: EngineConfig) -> tuple[bool, float, float]:
+    robust_ratio = _robust_auc_ratio(bar)
+    raw_ratio = bar.auction_amt / max(bar.prev_day_amt, 1.0)
+    passed = robust_ratio >= cfg.min_entry_auc_prev_ratio or (
+        bar.auction_amt >= cfg.large_auction_amt_min and bar.open_pct > 0
+    )
+    return passed, robust_ratio, raw_ratio
+
+
 def _build_candidate_diagnostics(
     active_members: list[dict],
     auctions: dict[str, AuctionBar],
@@ -147,12 +165,16 @@ def _build_candidate_diagnostics(
         )
 
         auc_ratio = None
+        robust_ratio = None
+        volume_passed = None
         vol_norm = None
         raw_score = None
         score_components = None
         if bar is not None:
             auc_ratio = bar.auction_amt / max(bar.prev_day_amt, 1.0)
-            vol_norm = min(auc_ratio / 0.15, 1.0)
+            robust_ratio = _robust_auc_ratio(bar)
+            volume_passed, robust_ratio, _raw_ratio = _volume_gate(bar, cfg)
+            vol_norm = min(robust_ratio / 0.15, 1.0)
             if profile is not None:
                 raw_score = (
                     profile["memory_weight"] * memory_score
@@ -174,10 +196,10 @@ def _build_candidate_diagnostics(
         lo, hi = profile["open_range"] if profile is not None else (None, None)
         checks = {
             "anchor_confirmed": {
-                "label": "10cm 锚点共识",
+                "label": "三路径锚点共识",
                 "passed": bool(anchor_confirmed),
-                "actual": bool(anchor_confirmed),
-                "threshold": "至少 1 只 leader_10cm 强封单或爆量高开",
+                "actual": "已确认" if anchor_confirmed else "未确认",
+                "threshold": "10cm强封单/强高开、20cm强领涨或梯队协同共振任一成立",
             },
             "auction_data": {
                 "label": "竞价截面",
@@ -200,14 +222,16 @@ def _build_candidate_diagnostics(
                 "threshold": "非刚见顶且换手未消化的套牢区",
             },
             "auction_volume": {
-                "label": "竞价量能",
-                "passed": (
-                    auc_ratio >= cfg.min_entry_auc_prev_ratio
-                    if auc_ratio is not None
-                    else None
+                "label": "竞价量能（稳健分母 / 大额承接线）",
+                "passed": volume_passed,
+                "actual": (
+                    f"稳健量比 {robust_ratio * 100:.2f}% / 竞价额 {bar.auction_amt:.0f}万 / 原始量比 {auc_ratio * 100:.2f}%"
+                    if bar is not None else None
                 ),
-                "actual": round(auc_ratio, 4) if auc_ratio is not None else None,
-                "threshold": f">= {cfg.min_entry_auc_prev_ratio:.2f}",
+                "robust_auc_ratio": round(robust_ratio, 4) if robust_ratio is not None else None,
+                "raw_auc_to_prev_ratio": round(auc_ratio, 4) if auc_ratio is not None else None,
+                "auction_amt": bar.auction_amt if bar is not None else None,
+                "threshold": f"稳健量比>={cfg.min_entry_auc_prev_ratio:.2f} 或 竞价额>={cfg.large_auction_amt_min:.0f}万且高开>0",
             },
             "open_in_comfort_range": {
                 "label": "竞价舒适区",
@@ -241,8 +265,15 @@ def _build_candidate_diagnostics(
                 "open_pct": bar.open_pct if bar is not None else None,
                 "auction_amt": bar.auction_amt if bar is not None else None,
                 "prev_day_amt": bar.prev_day_amt if bar is not None else None,
+                "ref_day_amt": (
+                    bar.ref_day_amt if bar is not None and bar.ref_day_amt is not None
+                    else (bar.prev_day_amt if bar is not None else None)
+                ),
                 "auc_to_prev_ratio": (
                     round(auc_ratio, 4) if auc_ratio is not None else None
+                ),
+                "robust_auc_ratio": (
+                    round(robust_ratio, 4) if robust_ratio is not None else None
                 ),
                 "score_components": score_components,
                 "role_rationale": (
@@ -276,6 +307,44 @@ def _build_candidate_diagnostics(
         "anchor_confirmed": bool(anchor_confirmed),
     }
     return diagnostics, raw_scores, summary
+
+
+def _build_no_comfort_reason(diagnostics: list[dict], cfg: EngineConfig) -> str:
+    overheated: list[str] = []
+    under_open: list[str] = []
+    trapped: list[str] = []
+    low_volume: list[str] = []
+    for item in diagnostics:
+        checks = item.get("checks") or {}
+        if (checks.get("open_in_comfort_range") or {}).get("passed") is False:
+            lo, hi = (
+                cfg.elastic_20cm_open_range
+                if item.get("tier") == "elastic_20cm"
+                else cfg.core_10cm_open_range
+            )
+            open_pct = item.get("open_pct")
+            if open_pct is not None and open_pct > hi:
+                overheated.append(f"{item['name']}高开{open_pct:.2f}%超出舒适区上限{hi:.1f}%")
+            elif open_pct is not None and open_pct < lo:
+                under_open.append(f"{item['name']}高开{open_pct:.2f}%未达右侧舒适区下限{lo:.1f}%")
+        if (checks.get("cooled") or {}).get("passed") is False:
+            trapped.append(item["name"])
+        if (checks.get("auction_volume") or {}).get("passed") is False:
+            low_volume.append(item["name"])
+    parts: list[str] = []
+    if overheated:
+        parts.append("前排高开过热超出舒适区（" + "；".join(overheated[:2]) + "）")
+    if trapped:
+        parts.append("候选处套牢区（" + "、".join(trapped[:3]) + "）")
+    if under_open:
+        parts.append("中军高开未达右侧阈值（" + "；".join(under_open[:2]) + "）")
+    if low_volume:
+        parts.append("部分跟随标的竞价量能不足（" + "、".join(low_volume[:2]) + "）")
+    detail = "；".join(parts) if parts else "候选均未进入可交易舒适区"
+    return (
+        f"板块做多共识已确认，但{detail}，"
+        "放弃竞价追高，观察盘中分歧承接"
+    )
 
 
 def evaluate_auction_dispatch(
@@ -347,7 +416,8 @@ def evaluate_auction_dispatch(
     }
 
     active_members = [
-        m for m in theme_meta.get("members", []) if m["ts_code"] not in blacklisted_codes
+        m for m in theme_meta.get("members", [])
+        if m["ts_code"] not in blacklisted_codes and m.get("active", True) is not False
     ]
 
     # Step 4: 预计算记忆分与冷却状态
@@ -359,30 +429,78 @@ def evaluate_auction_dispatch(
         mem_scores[code] = compute_memory_score(h, cfg)
         cooldown_map[code] = check_cooldown(h, cfg)
 
-    # Step 5: 10cm 情绪龙头锚点检验（Anchor Check）
-    confirmed_anchors = []
+    # Step 5: 三路径锚点共识（10cm龙头 / 20cm先锋 / 梯队协同）
+    confirmed_anchors: list[dict] = []
+    anchor_codes: set[str] = set()
+
+    def add_anchor(member: dict, bar: AuctionBar, anchor_type: str) -> None:
+        code = member["ts_code"]
+        if code in anchor_codes:
+            return
+        anchor_codes.add(code)
+        confirmed_anchors.append({
+            "ts_code": code,
+            "name": member["name"],
+            "tier": member.get("tier"),
+            "anchor_type": anchor_type,
+            "open_pct": bar.open_pct,
+            "bid_lock_ratio": bar.bid_lock_ratio,
+            "auction_amt": bar.auction_amt,
+            "ref_day_amt": bar.ref_day_amt if bar.ref_day_amt is not None else bar.prev_day_amt,
+            "robust_auc_ratio": round(_robust_auc_ratio(bar), 4),
+            "auc_to_prev_ratio": round(bar.auction_amt / max(bar.prev_day_amt, 1.0), 4),
+        })
+
     for m in active_members:
-        if m["tier"] != "leader_10cm":
-            continue
         code = m["ts_code"]
         bar = auctions.get(code)
         if not bar:
             continue
-        auc_ratio = bar.auction_amt / max(bar.prev_day_amt, 1.0)
-        is_limit_locked = (bar.open_pct >= m.get("board_limit", 10.0) - 0.25) and (
-            bar.bid_lock_ratio >= cfg.anchor_lock_ratio_min
+        robust_ratio = _robust_auc_ratio(bar)
+        tier = m.get("tier")
+        if tier == "leader_10cm":
+            is_limit_locked = (bar.open_pct >= m.get("board_limit", 10.0) - 0.25) and (
+                bar.bid_lock_ratio >= cfg.anchor_lock_ratio_min or bar.is_backfill
+            )
+            is_massive_high_open = (
+                bar.open_pct >= cfg.anchor_high_open_min
+                and robust_ratio >= cfg.anchor_robust_auc_ratio_min
+            )
+            if is_limit_locked:
+                add_anchor(m, bar, "10cm_lock")
+            elif is_massive_high_open:
+                add_anchor(m, bar, "10cm_strong_high_open")
+        if (
+            tier == "elastic_20cm"
+            and m.get("purity") in {"high", "medium"}
+            and bar.open_pct >= cfg.elastic_anchor_open_min
+            and robust_ratio >= cfg.min_entry_auc_prev_ratio
+        ):
+            add_anchor(m, bar, "elastic_20cm_leader")
+
+    high_open_members = [
+        (m, auctions[m["ts_code"]])
+        for m in active_members
+        if m.get("tier") in {"leader_10cm", "elastic_20cm"}
+        and m["ts_code"] in auctions
+        and auctions[m["ts_code"]].open_pct >= cfg.anchor_high_open_min
+    ]
+    for member, bar in high_open_members:
+        code = member["ts_code"]
+        other_members = [m for m in active_members if m["ts_code"] != code]
+        has_other_strong_open = any(
+            m["ts_code"] in auctions and auctions[m["ts_code"]].open_pct >= 4.0
+            for m in other_members
         )
-        is_massive_high_open = (bar.open_pct >= cfg.anchor_high_open_min) and (
-            auc_ratio >= cfg.anchor_auc_prev_ratio_min
+        has_core_large_auction = any(
+            m.get("tier") in {"capacity_core", "leader_10cm"}
+            and m["ts_code"] in auctions
+            and auctions[m["ts_code"]].auction_amt >= cfg.large_auction_amt_min
+            and auctions[m["ts_code"]].open_pct > 0
+            for m in other_members
         )
-        if is_limit_locked or is_massive_high_open:
-            confirmed_anchors.append({
-                "ts_code": code,
-                "name": m["name"],
-                "open_pct": bar.open_pct,
-                "bid_lock_ratio": bar.bid_lock_ratio,
-                "auc_to_prev_ratio": round(auc_ratio, 4),
-            })
+        if has_other_strong_open or has_core_large_auction:
+            add_anchor(member, bar, "tier_resonance")
 
     if not confirmed_anchors:
         diagnostics, _, diagnostic_summary = _build_candidate_diagnostics(
@@ -423,8 +541,13 @@ def evaluate_auction_dispatch(
             continue
 
         auc_ratio = bar.auction_amt / max(bar.prev_day_amt, 1.0)
-        if auc_ratio < cfg.min_entry_auc_prev_ratio:
-            skipped_log.append({"ts_code": code, "reason": f"LOW_AUCTION_VOL({auc_ratio:.3f})"})
+        robust_ratio = _robust_auc_ratio(bar)
+        volume_ok, _, _ = _volume_gate(bar, cfg)
+        if not volume_ok:
+            skipped_log.append({
+                "ts_code": code,
+                "reason": f"LOW_AUCTION_VOL(稳健{robust_ratio:.3f}/原始{auc_ratio:.3f})",
+            })
             continue
 
         diagnostic = diagnostics_by_code[code]
@@ -436,6 +559,7 @@ def evaluate_auction_dispatch(
                     bar,
                     auc_ratio,
                     diagnostic["role_rationale"],
+                    robust_ratio,
                 )
             )
 
@@ -452,14 +576,22 @@ def evaluate_auction_dispatch(
             "memory_score": mem_scores[item[1]["ts_code"]],
             "open_pct": item[2].open_pct,
             "auc_to_prev_ratio": round(item[3], 4),
+            "robust_auc_ratio": round(item[5], 4),
+            "ref_day_amt": item[2].ref_day_amt if item[2].ref_day_amt is not None else item[2].prev_day_amt,
             "position_scale": pos_scale,
             "rationale": item[4],
         }
         for idx, item in enumerate(candidates[:3])
     ]
 
+    action = "TRIGGER_ENTRY" if picks else "ANCHOR_OK_NO_COMFORT_TARGET"
+    reason = (
+        "锚点共识已确认，存在进入舒适区的可交易跟随标的"
+        if picks else _build_no_comfort_reason(diagnostics, cfg)
+    )
     return {
-        "action": "TRIGGER_ENTRY" if picks else "ANCHOR_OK_NO_COMFORT_TARGET",
+        "action": action,
+        "reason": reason,
         "theme_name": theme_meta.get("name", event.theme_id),
         "catalyst_level": lvl,
         "anchors": confirmed_anchors,

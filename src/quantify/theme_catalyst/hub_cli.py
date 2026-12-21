@@ -2,7 +2,7 @@ from __future__ import annotations
 
 """Research Hub 纯 Python 命令行入口。
 
-宿主定时器只负责在 08:00:00 / 09:25:02 拉起本命令；选股、竞价读取和打分全部
+宿主定时器只负责在 09:00:00 / 09:25:02 拉起本命令；选股、竞价读取和打分全部
 在本进程内完成。每个阶段均独立落盘，可以用同一命令手工复现/排查。
 """
 
@@ -26,6 +26,7 @@ from .hub_runtime import (
     import_legacy_panel,
     import_replay_fixture,
     load_fixture,
+    resolve_or_synthesize_plan,
     run_stage2,
     sandbox_replay,
     write_failure_status,
@@ -66,7 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Research Hub 两阶段与多策略运行时")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    stage1 = sub.add_parser("stage1", help="08:00 冻结盘前计划与 T-1 历史")
+    stage1 = sub.add_parser("stage1", help="09:00 冻结盘前计划与 T-1 历史")
     stage1.add_argument("--root", default=".", help="目标工作区根目录")
     stage1.add_argument("--date", required=True, help="交易日 YYYY-MM-DD")
     stage1.add_argument("--plan", default=None, help="盘前计划 JSON，默认 output/research-hub/plans/<date>.json")
@@ -142,20 +143,15 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.root).resolve()
     try:
         if args.command == "stage1":
-            if args.dryrun:
-                dry_root = _stage_run_root(root, True)
-                default_plan = root / "output" / "research-hub" / "plans" / f"{args.date}.json"
-                dry_plan = root / "output" / "research-hub" / "_dryrun" / "plans" / f"{args.date}.json"
-                plan_file = args.plan or str(dry_plan if dry_plan.is_file() else default_plan)
-                result = freeze_stage1(
-                    dry_root, args.date, plan_file=plan_file, token=args.token, token_root=root,
-                )
-                _print({"ok": True, "stage": "stage1", "dry_run": True, "trade_date": result["trade_date"], "frozen_at": result["frozen_at"], "payload_sha256": result["payload_sha256"], "path": str(dry_root / "output/research-hub/runs" / args.date / "stage1.json")})
-                return 0
+            run_root = _stage_run_root(root, bool(args.dryrun))
+            plan = resolve_or_synthesize_plan(
+                root, args.date, dryrun=bool(args.dryrun), explicit_plan=args.plan,
+            )
             result = freeze_stage1(
-                root,
+                run_root,
                 args.date,
-                plan_file=args.plan,
+                plan=plan,
+                plan_source=args.plan or f"resolved_or_synthesized:{args.date}",
                 token=args.token,
                 token_root=root,
             )
@@ -163,10 +159,11 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "ok": True,
                     "stage": "stage1",
+                    "dry_run": bool(args.dryrun),
                     "trade_date": result["trade_date"],
                     "frozen_at": result["frozen_at"],
                     "payload_sha256": result["payload_sha256"],
-                    "path": str(root / "output" / "research-hub" / "runs" / args.date / "stage1.json"),
+                    "path": str(run_root / "output" / "research-hub" / "runs" / args.date / "stage1.json"),
                 }
             )
             return 0

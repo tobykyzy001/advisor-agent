@@ -36,13 +36,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Theme Catalyst 9:25 Auction Dispatcher")
     parser.add_argument(
         "--registry",
-        default="skills/theme-catalyst/themes_registry.json",
-        help="Path to themes_registry.json",
+        default=None,
+        help="兼容参数：工作区动态题材记忆库路径（若同时给 --overlay 则以 --overlay 为准）",
     )
     parser.add_argument(
         "--overlay",
         default=None,
-        help="工作区动态题材扩展 JSON；不存在时忽略，同名题材覆盖基础注册表",
+        help="工作区唯一活跃动态题材记忆库 output/theme-catalyst/themes_registry.overlay.json",
+    )
+    parser.add_argument(
+        "--memory",
+        default=None,
+        help="显式指定工作区动态题材记忆库路径（与 --overlay 等价）",
     )
     parser.add_argument(
         "--input-json",
@@ -51,12 +56,14 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    registry_data = json.loads(Path(args.registry).read_text(encoding="utf-8"))
-    if args.overlay:
-        overlay_path = Path(args.overlay)
-        if overlay_path.is_file():
-            overlay_data = json.loads(overlay_path.read_text(encoding="utf-8"))
-            registry_data = merge_theme_registry(registry_data, overlay_data)
+    memory_arg = args.overlay or args.memory or args.registry or "output/theme-catalyst/themes_registry.overlay.json"
+    memory_path = Path(memory_arg)
+    if not memory_path.is_file():
+        print(json.dumps({
+            "error": f"动态题材记忆库不存在：{memory_path}。请先由盘前 Agent 检索热点并写入工作区动态记忆库。"
+        }, ensure_ascii=False))
+        return 1
+    registry_data = json.loads(memory_path.read_text(encoding="utf-8"))
     raw_payload = (
         sys.stdin.read()
         if args.input_json == "-"

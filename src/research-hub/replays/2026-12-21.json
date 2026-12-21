@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "trade_date": "2026-12-21",
-  "captured_at": "2026-12-21T17:25:41+08:00",
+  "captured_at": "2026-12-21T18:52:36+08:00",
   "stage1": {
     "schema_version": 1,
     "stage": "stage1",
     "trade_date": "2026-12-21",
-    "frozen_at": "2026-12-21T17:25:41+08:00",
+    "frozen_at": "2026-12-21T18:52:36+08:00",
     "payload": {
       "trade_date": "2026-12-21",
       "event": {
@@ -145,6 +145,8 @@
           "trade_date": "20261218",
           "prev_close": 21.52,
           "prev_day_amt": 53279.7735,
+          "median_amt_20d": 69862.0549,
+          "ref_day_amt": 53279.7735,
           "window_start": "20251209",
           "window_end": "20261218",
           "window_trading_days": 250,
@@ -163,6 +165,8 @@
           "trade_date": "20261218",
           "prev_close": 20.92,
           "prev_day_amt": 114546.571,
+          "median_amt_20d": 44179.2256,
+          "ref_day_amt": 79522.6061,
           "window_start": "20251209",
           "window_end": "20261218",
           "window_trading_days": 250,
@@ -181,6 +185,8 @@
           "trade_date": "20261218",
           "prev_close": 46.5,
           "prev_day_amt": 71455.5699,
+          "median_amt_20d": 71024.1393,
+          "ref_day_amt": 71455.5699,
           "window_start": "20251209",
           "window_end": "20261218",
           "window_trading_days": 250,
@@ -199,6 +205,8 @@
           "trade_date": "20261218",
           "prev_close": 27.57,
           "prev_day_amt": 532780.0702,
+          "median_amt_20d": 175631.0736,
+          "ref_day_amt": 316135.9326,
           "window_start": "20251209",
           "window_end": "20261218",
           "window_trading_days": 250,
@@ -245,13 +253,13 @@
         }
       }
     },
-    "payload_sha256": "c68b64991175096489a1f5f5815e74b4223ecb0045fc735302f7ee9cb5ca8f94"
+    "payload_sha256": "98c14e4a3682070a6bac9d99fdd3b94e33edfa646325930416b814a322929022"
   },
   "auction_snapshot": {
     "schema_version": 1,
     "trade_date": "2026-12-21",
-    "captured_at": "2026-12-21T17:25:41+08:00",
-    "stage1_payload_sha256": "c68b64991175096489a1f5f5815e74b4223ecb0045fc735302f7ee9cb5ca8f94",
+    "captured_at": "2026-12-21T18:52:36+08:00",
+    "stage1_payload_sha256": "98c14e4a3682070a6bac9d99fdd3b94e33edfa646325930416b814a322929022",
     "source": {
       "replay": "legacy panel_payload + eastmoney first sample verified",
       "semantic_time": "2026-12-21 09:25 集合竞价撮合结果",
@@ -272,7 +280,9 @@
             "prev_day_amt": 53279.77,
             "bid_lock_ratio": 0.0
           }
-        }
+        },
+        "ref_day_amt": 53279.7735,
+        "is_backfill": false
       },
       "603232.SH": {
         "open_pct": 4.59,
@@ -287,7 +297,9 @@
             "prev_day_amt": 114546.57,
             "bid_lock_ratio": 0.0
           }
-        }
+        },
+        "ref_day_amt": 79522.6061,
+        "is_backfill": false
       },
       "688489.SH": {
         "open_pct": 14.47,
@@ -302,7 +314,9 @@
             "prev_day_amt": 71455.57,
             "bid_lock_ratio": 0.0
           }
-        }
+        },
+        "ref_day_amt": 71455.5699,
+        "is_backfill": false
       },
       "002268.SZ": {
         "open_pct": 1.12,
@@ -317,13 +331,15 @@
             "prev_day_amt": 532780.07,
             "bid_lock_ratio": 0.0
           }
-        }
+        },
+        "ref_day_amt": 316135.9326,
+        "is_backfill": false
       }
     }
   },
   "provenance": {
     "title": "2026-12-21 后量子密码题材催化真实截面回放（对齐真实 overlay）",
-    "note": "成员池为真实工作区 output/theme-catalyst/themes_registry.overlay.json 的 post_quantum_security；竞价截面来自旧面板真实 payload。历史 T-1 与以前数据由公开日线重算。",
+    "note": "成员池为真实工作区 output/theme-catalyst/themes_registry.overlay.json 的 post_quantum_security；竞价截面来自旧面板真实 payload。历史 T-1 与以前数据由公开日线重算。 新增 T-1 20日成交中位数稳健分母。",
     "sources": [
       {
         "title": "旧投研工具 panel_payload.json",

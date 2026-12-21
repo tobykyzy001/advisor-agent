@@ -217,7 +217,13 @@ class WatchItem:
     extras: dict[str, str] = field(default_factory=dict)
 
     def watch_meta(self) -> dict:
-        meta = {"added_at": self.added_at, "source": self.source}
+        meta = {
+            "note": self.note,
+            "market": self.market,
+            "name": self.name,
+            "added_at": self.added_at,
+            "source": self.source,
+        }
         meta.update(self.extras)
         return meta
 

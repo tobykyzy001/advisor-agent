@@ -352,6 +352,260 @@
         "defensive_code": "511880.SH",
         "buffer_ratio": 1.5
       }
+    },
+    "confirmed": {
+      "stock": {
+        "source_path": "output/momentum/state.json（合成夹具）",
+        "as_of": "2026-12-18",
+        "positions": [
+          {
+            "ts_code": "300308.SZ",
+            "name": "中际旭创",
+            "weight": 0.0562,
+            "ps": "ai-compute",
+            "note": "跟踪备注：中际旭创 景气与订单核验",
+            "source": "prosperity-picking",
+            "added_at": "2026-10-18",
+            "latest_close": 156.4,
+            "latest_date": "2026-12-21",
+            "pct_chg_1d": 1.2,
+            "mom20": 0.184,
+            "quote_status": "ok"
+          },
+          {
+            "ts_code": "002371.SZ",
+            "name": "北方华创",
+            "weight": 0.0562,
+            "ps": "ai-compute",
+            "note": "跟踪备注：北方华创 景气与订单核验",
+            "source": "prosperity-picking",
+            "added_at": "2026-10-18",
+            "latest_close": 412.6,
+            "latest_date": "2026-12-21",
+            "pct_chg_1d": 1.2,
+            "mom20": 0.113,
+            "quote_status": "ok"
+          }
+        ],
+        "target": [
+          "300308.SZ",
+          "002371.SZ"
+        ],
+        "equity_pct": 0.1875,
+        "cash_pct": 0.8125,
+        "vol_scale": 1.0,
+        "realized_vol": 0.214,
+        "regime": "range",
+        "signal": "signal"
+      },
+      "etf": {
+        "source_path": "output/etf-rotation/state.json（合成夹具）",
+        "as_of": "2026-11-10",
+        "positions": [
+          {
+            "ts_code": "512480.SH",
+            "name": "半导体ETF",
+            "weight": 0.25,
+            "note": "合成演示",
+            "qdii": false,
+            "latest_close": 1.2,
+            "latest_date": "2026-12-21",
+            "pct_chg_1d": 0.5,
+            "mom20": 0.1482,
+            "quote_status": "ok"
+          },
+          {
+            "ts_code": "511090.SH",
+            "name": "30年国债ETF",
+            "weight": 0.25,
+            "note": "合成演示",
+            "qdii": false,
+            "latest_close": 1.2,
+            "latest_date": "2026-12-21",
+            "pct_chg_1d": 0.5,
+            "mom20": 0.09,
+            "quote_status": "ok"
+          },
+          {
+            "ts_code": "159941.SZ",
+            "name": "纳指ETF",
+            "weight": 0.25,
+            "note": "合成演示（QDII）",
+            "qdii": true,
+            "latest_close": 1.2,
+            "latest_date": "2026-12-21",
+            "pct_chg_1d": 0.5,
+            "mom20": 0.11000000000000001,
+            "quote_status": "ok"
+          }
+        ],
+        "target": [
+          "512480.SH",
+          "511090.SH",
+          "159941.SZ"
+        ],
+        "equity_pct": 0.75,
+        "cash_pct": 0.25,
+        "defensive": {
+          "ts_code": "511880.SH",
+          "name": "银华日利货币ETF",
+          "slots": 1,
+          "weight": 0.25
+        },
+        "k": 4,
+        "buffer": 6,
+        "signal": "signal"
+      }
+    },
+    "watchlist_pool": {
+      "count": 4,
+      "items": [
+        {
+          "ts_code": "600150.SH",
+          "name": "中国船舶",
+          "market": "A",
+          "note": "合成演示：中国船舶 景气跟踪与订单核验",
+          "added_at": "2026-10-18",
+          "source": "prosperity-picking",
+          "ps": "ai-compute",
+          "extras": {
+            "PS": "ai-compute",
+            "BS": ""
+          },
+          "latest_close": 36.2,
+          "latest_date": "2026-12-21",
+          "pct_chg_1d": 1.2,
+          "mom20": -0.02,
+          "quote_status": "ok",
+          "in_confirmed_stock": false
+        },
+        {
+          "ts_code": "300308.SZ",
+          "name": "中际旭创",
+          "market": "A",
+          "note": "合成演示：中际旭创 景气跟踪与订单核验",
+          "added_at": "2026-10-18",
+          "source": "prosperity-picking",
+          "ps": "ai-compute",
+          "extras": {
+            "PS": "ai-compute",
+            "BS": ""
+          },
+          "latest_close": 156.4,
+          "latest_date": "2026-12-21",
+          "pct_chg_1d": 1.2,
+          "mom20": 0.184,
+          "quote_status": "ok",
+          "in_confirmed_stock": true
+        },
+        {
+          "ts_code": "002371.SZ",
+          "name": "北方华创",
+          "market": "A",
+          "note": "合成演示：北方华创 景气跟踪与订单核验",
+          "added_at": "2026-10-18",
+          "source": "prosperity-picking",
+          "ps": "ai-compute",
+          "extras": {
+            "PS": "ai-compute",
+            "BS": ""
+          },
+          "latest_close": 412.6,
+          "latest_date": "2026-12-21",
+          "pct_chg_1d": 1.2,
+          "mom20": 0.113,
+          "quote_status": "ok",
+          "in_confirmed_stock": true
+        },
+        {
+          "ts_code": "688256.SH",
+          "name": "寒武纪",
+          "market": "A",
+          "note": "合成演示：寒武纪 景气跟踪与订单核验",
+          "added_at": "2026-10-18",
+          "source": "prosperity-picking",
+          "ps": "ai-compute",
+          "extras": {
+            "PS": "ai-compute",
+            "BS": ""
+          },
+          "latest_close": 610.2,
+          "latest_date": "2026-12-21",
+          "pct_chg_1d": 1.2,
+          "mom20": 0.09,
+          "quote_status": "ok",
+          "in_confirmed_stock": false
+        }
+      ],
+      "ps_groups": {
+        "ai-compute": 4
+      },
+      "ps_group_rows": [
+        {
+          "ps": "ai-compute",
+          "count": 4
+        }
+      ]
+    },
+    "etf_pool": {
+      "count": 5,
+      "items": [
+        {
+          "ts_code": "512480.SH",
+          "name": "半导体ETF",
+          "note": "合成演示",
+          "qdii": false,
+          "latest_close": 1.2,
+          "latest_date": "2026-12-21",
+          "pct_chg_1d": 0.5,
+          "mom20": 0.1482,
+          "quote_status": "ok"
+        },
+        {
+          "ts_code": "511090.SH",
+          "name": "30年国债ETF",
+          "note": "合成演示",
+          "qdii": false,
+          "latest_close": 1.2,
+          "latest_date": "2026-12-21",
+          "pct_chg_1d": 0.5,
+          "mom20": 0.09,
+          "quote_status": "ok"
+        },
+        {
+          "ts_code": "159941.SZ",
+          "name": "纳指ETF",
+          "note": "合成演示（QDII）",
+          "qdii": true,
+          "latest_close": 1.2,
+          "latest_date": "2026-12-21",
+          "pct_chg_1d": 0.5,
+          "mom20": 0.11000000000000001,
+          "quote_status": "ok"
+        },
+        {
+          "ts_code": "518880.SH",
+          "name": "黄金ETF",
+          "note": "合成演示",
+          "qdii": false,
+          "latest_close": 1.2,
+          "latest_date": "2026-12-21",
+          "pct_chg_1d": 0.5,
+          "mom20": 0.03,
+          "quote_status": "ok"
+        },
+        {
+          "ts_code": "513500.SH",
+          "name": "标普500ETF",
+          "note": "合成演示（QDII）",
+          "qdii": true,
+          "latest_close": 1.2,
+          "latest_date": "2026-12-21",
+          "pct_chg_1d": 0.5,
+          "mom20": 0.01,
+          "quote_status": "ok"
+        }
+      ]
     }
   },
   "futures": {

@@ -1434,7 +1434,13 @@ def apply_rebalance_buffer(
             continue
 
         ref_w = max(abs(prev_w), min_ref_pct)
-        if abs(tgt - prev_w) < buffer_pct * ref_w:
+        drift = abs(tgt - prev_w)
+        if drift <= 1e-4:
+            it["exec_weight_pct"] = prev_w
+            it["weight_pct"] = prev_w
+            it["rebalance_action"] = "持仓一致"
+            counts["hold"] += 1
+        elif drift < buffer_pct * ref_w:
             it["exec_weight_pct"] = prev_w
             it["weight_pct"] = prev_w
             it["rebalance_action"] = "缓冲带免动"

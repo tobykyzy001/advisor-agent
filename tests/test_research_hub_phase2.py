@@ -495,6 +495,8 @@ def test_spike_peak_uses_recent_limit_up_wave_then_250d_fallback() -> None:
     result = data_sources.build_memory_input("603232.SH", rows, basics, dates, today_shanghai().isoformat(), 20.0)
     ctx, mem = result["market_context"], result["memory_input"]
     assert ctx["peak_scope"] == "recent_60d_limit_up_wave"
+    assert ctx["median_amt_20d"] == 10000.0
+    assert ctx["ref_day_amt"] == 10000.0
     assert ctx["peak_price"] < 30.0
     assert mem["days_since_spike_peak"] < 60
     assert mem["cum_turnover_since_peak"] < 10.0
@@ -528,10 +530,10 @@ def test_legacy_panel_readonly_import_backfill_and_fixture_alignment(tmp_path: P
     state = hub_runtime.get_state(tmp_path, fixture_dir=ROOT / "src/research-hub/replays")
     assert state["active"]["mode"] == "legacy_panel"
     assert state["active"]["importable"] is True
-    assert state["active"]["result"]["action"] == "NO_ANCHOR_CONSENSUS"
+    assert state["active"]["result"]["action"] == "ANCHOR_OK_NO_COMFORT_TARGET"
     assert len(state["active"]["result"]["candidate_diagnostics"]) == 4
     imported = hub_runtime.import_legacy_panel(tmp_path, "2026-12-21")
-    assert imported["action"] == "NO_ANCHOR_CONSENSUS"
+    assert imported["action"] == "ANCHOR_OK_NO_COMFORT_TARGET"
     assert json.loads((tmp_path / "output/research-hub/runs/2026-12-21/status.json").read_text(encoding="utf-8"))["mode"] == "legacy_import"
 
     backfill_root = tmp_path / "backfill_workspace"
@@ -549,7 +551,7 @@ def test_legacy_panel_readonly_import_backfill_and_fixture_alignment(tmp_path: P
         sample["open_price"] = prev_close * (1 + fixture["auction_snapshot"]["samples"][code]["open_pct"] / 100.0)
     monkeypatch.setattr(hub_runtime, "fetch_eastmoney_history_first_sample", lambda code, day: fake_samples[code])
     backfilled = hub_runtime.backfill_stage2(backfill_root, "2026-12-21")
-    assert backfilled["action"] == "NO_ANCHOR_CONSENSUS"
+    assert backfilled["action"] == "ANCHOR_OK_NO_COMFORT_TARGET"
     status = json.loads((backfill_root / "output/research-hub/runs/2026-12-21/status.json").read_text(encoding="utf-8"))
     assert status["mode"] == "post_open_backfill"
     snap = json.loads((backfill_root / "output/research-hub/runs/2026-12-21/auction_snapshot.json").read_text(encoding="utf-8"))
@@ -592,8 +594,17 @@ def test_stage_dryrun_failure_and_preview_state_never_touch_formal_runs(tmp_path
     ok_root.mkdir()
     fixture = ROOT / "src/research-hub/replays/2026-12-21.json"
     dry_stage_root = hub_cli._stage_run_root(ok_root, True)
+    fixture_payload = json.loads(fixture.read_text(encoding="utf-8"))["stage1"]["payload"]
+    dry_plan = ok_root / "output/research-hub/_dryrun/plans/2026-12-21.json"
+    dry_plan.parent.mkdir(parents=True, exist_ok=True)
+    dry_plan.write_text(json.dumps({
+        "trade_date": "2026-12-21", "event": fixture_payload["event"],
+        "theme_meta": fixture_payload["theme_meta"],
+        "macro_sentiment_quantile": fixture_payload["macro_sentiment_quantile"],
+        "config": fixture_payload.get("config") or {},
+    }, ensure_ascii=False), encoding="utf-8")
 
-    def fake_freeze(root, trade_date, plan_file=None, token=None, token_root=None):
+    def fake_freeze(root, trade_date, plan_file=None, plan=None, plan_source=None, token=None, token_root=None):
         assert Path(root) == dry_stage_root
         payload = json.loads(fixture.read_text(encoding="utf-8"))["stage1"]["payload"]
         envelope = hub_runtime._make_stage1_envelope(payload, "2026-12-21T08:00:00+08:00", trade_date)
@@ -615,7 +626,7 @@ def test_stage_dryrun_failure_and_preview_state_never_touch_formal_runs(tmp_path
     assert dry_state.returncode == 0, dry_state.stderr
     parsed = json.loads(dry_state.stdout)
     assert parsed["active"]["dry_run_stage"] is True
-    assert parsed["active"]["result"]["action"] == "NO_ANCHOR_CONSENSUS"
+    assert parsed["active"]["result"]["action"] == "ANCHOR_OK_NO_COMFORT_TARGET"
     formal_state = _run_hub(ok_root, "state", "--root", str(ok_root), "--date", "2026-12-21")
     parsed_formal = json.loads(formal_state.stdout)
     assert parsed_formal["active"]["mode"] != "replay"
@@ -641,3 +652,293 @@ def test_static_regressions_for_workspace_binding_and_dryrun_ui() -> None:
     assert "async function submitInstruction(instruction, target, skill, values, options)" in client
     host = (ROOT / "src/index.js").read_text(encoding="utf-8")
     assert "body.dryRun === true ? ['--dryrun']" in host
+
+
+def test_momentum_dryrun_reads_confirmed_state_and_watchlist_with_missing_quotes(tmp_path: Path) -> None:
+    momentum_state = tmp_path / "output/momentum/state.json"
+    momentum_state.parent.mkdir(parents=True, exist_ok=True)
+    momentum_state.write_text(json.dumps({
+        "as_of": "2026-12-18", "positions": [{"ts_code": "600001.SH", "weight": 0.0562}],
+        "target": ["600001.SH"], "equity_pct": 0.8993, "cash_pct": 0.1007,
+        "vol_scale": 0.8993, "realized_vol": 0.278, "regime": "range",
+    }, ensure_ascii=False), encoding="utf-8")
+    etf_state = tmp_path / "output/etf-rotation/state.json"
+    etf_state.parent.mkdir(parents=True, exist_ok=True)
+    etf_state.write_text(json.dumps({
+        "as_of": "2026-11-10", "positions": [{"ts_code": "511090.SH", "weight": 0.25}],
+        "target": ["511090.SH"], "equity_pct": 0.25, "cash_pct": 0.75,
+        "defensive": {"ts_code": "511880.XSHG", "slots": 3, "weight": 0.75},
+    }, ensure_ascii=False), encoding="utf-8")
+    watch = tmp_path / "output/watchlist/watchlist.yaml"
+    watch.parent.mkdir(parents=True, exist_ok=True)
+    watch.write_text(
+        "holdings:\n"
+        "  - ts_code: 600001.SH\n"
+        "    name: 景气龙头\n"
+        "    market: A\n"
+        "    note: 订单兑现跟踪逻辑\n"
+        "    added_at: 2026-10-18\n"
+        "    source: prosperity-picking\n"
+        "    PS: ai-compute\n"
+        "    PS_DATE: 2026-10-18\n"
+        "    BS: B\n"
+        "  - ts_code: 600002.SH\n"
+        "    name: 缺行情观察票\n"
+        "    note: 只读观察，不因缺行情整页失败\n"
+        "    PS: robot\n",
+        encoding="utf-8",
+    )
+    pool = tmp_path / "output/etf-rotation/pool.yaml"
+    pool.parent.mkdir(parents=True, exist_ok=True)
+    pool.write_text(
+        "- ts_code: 511090.XSHG\n  name: 30年国债ETF\n  note: 债券高久期\n"
+        "- ts_code: 513100.XSHG\n  name: 纳指ETF\n  note: QDII 核溢价\n",
+        encoding="utf-8",
+    )
+    closes = [1.0 + i * 0.01 for i in range(25)]
+    _write_quotes(tmp_path, "600001.SH", closes)
+    data = momentum_adapter.read_momentum(tmp_path, dry_run=True)
+    assert data["status"] == "baseline_only"
+    assert not (tmp_path / "output/research-hub/momentum/latest.json").exists()
+    stock = data["confirmed"]["stock"]
+    assert stock["as_of"] == "2026-12-18" and stock["vol_scale"] == 0.8993
+    pos = stock["positions"][0]
+    assert pos["ts_code"] == "600001.SH" and pos["ps"] == "ai-compute"
+    assert pos["note"] == "订单兑现跟踪逻辑" and pos["quote_status"] == "ok"
+    etf = data["confirmed"]["etf"]
+    assert etf["positions"][0]["ts_code"] == "511090.SH"
+    assert etf["defensive"]["ts_code"] == "511880.SH" and etf["defensive"]["slots"] == 3
+    watch_pool = data["watchlist_pool"]
+    assert watch_pool["count"] == 2
+    assert watch_pool["ps_groups"]["ai-compute"] == 1
+    by_code = {item["ts_code"]: item for item in watch_pool["items"]}
+    assert by_code["600001.SH"]["ps"] == "ai-compute" and by_code["600001.SH"]["in_confirmed_stock"] is True
+    assert by_code["600001.SH"]["note"] == "订单兑现跟踪逻辑"
+    assert by_code["600001.SH"]["mom20"] is not None
+    assert by_code["600002.SH"]["quote_status"] == "missing"
+    synced = momentum_adapter.sync_momentum(tmp_path, dry_run=True)
+    assert synced["status"] == "baseline_only"
+    assert synced["confirmed"]["stock"]["positions"][0]["ts_code"] == "600001.SH"
+    assert synced["watchlist_pool"]["count"] == 2
+    assert synced["watchlist_pool"]["ps_groups"]["ai-compute"] == 1
+    # 观察仓元数据透传到策略 JSON。
+    spec = importlib.util.spec_from_file_location(
+        "momentum_strategy_meta_test", ROOT / "src/workspace-init/momentum_strategy.py"
+    )
+    momentum_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(momentum_mod)
+    meta = momentum_mod.WatchItem(
+        ts_code="600001.SH", name="景气龙头", market="A", note="跟踪逻辑",
+        added_at="2026-10-18", source="prosperity-picking",
+        extras={"PS": "ai-compute", "PS_DATE": "2026-10-18", "BS": "B"},
+    ).watch_meta()
+    assert meta == {
+        "note": "跟踪逻辑", "market": "A", "name": "景气龙头",
+        "added_at": "2026-10-18", "source": "prosperity-picking",
+        "PS": "ai-compute", "PS_DATE": "2026-10-18", "BS": "B",
+    }
+
+
+def test_futures_aligned_vs_true_buffer_and_adapter_normalization() -> None:
+    # 脚本层：目标与现仓完全一致 -> 持仓一致；真漂移落在 20% 带内 -> 缓冲带免动。
+    items = [
+        {"code": "A.SHF", "contract": "A2609", "raw_lev": 0.10},
+        {"code": "B.SHF", "contract": "B2609", "raw_lev": 0.104},
+    ]
+    prev = {"items": [
+        {"code": "A.SHF", "contract": "A2609", "exec_weight_pct": 5.0, "weight_pct": 5.0},
+        {"code": "B.SHF", "contract": "B2609", "exec_weight_pct": 5.0, "weight_pct": 5.0},
+    ]}
+    counts = _futures_module.apply_rebalance_buffer(items, prev, buffer_pct=0.20, vol_target=0.15, port_vol_mult=1.0)
+    assert set(counts) == {"rebalance", "roll", "hold", "init"}
+    assert items[0]["rebalance_action"] == "持仓一致"
+    assert items[1]["rebalance_action"] == "缓冲带免动"
+    assert counts["hold"] == 2
+
+    # 存量 state.json 由 adapter 只读归一，并返回六类细分计数。
+    raw = {"as_of": "2026-12-21", "params": {"profile": "core2_rp"}, "items": [
+        {"code": "A.SHF", "name": "A", "sector": "有色", "target_weight_pct": 5.0, "exec_weight_pct": 5.0, "rebalance_action": "缓冲带免动"},
+        {"code": "B.SHF", "name": "B", "sector": "有色", "target_weight_pct": 5.2, "exec_weight_pct": 5.0, "rebalance_action": "缓冲带免动"},
+        {"code": "C.SHF", "name": "C", "sector": "黑色", "target_weight_pct": 0.0, "exec_weight_pct": 0.0, "rebalance_action": "首建"},
+        {"code": "D.SHF", "name": "D", "sector": "黑色", "target_weight_pct": 4.0, "exec_weight_pct": 2.0, "rebalance_action": "需调仓(转向)"},
+        {"code": "E.SHF", "name": "E", "sector": "航运", "target_weight_pct": 4.0, "exec_weight_pct": 4.0, "rebalance_action": "换月移仓"},
+    ]}
+    normalized = futures_adapter.decorate_futures_payload(raw)
+    by_code = {item["code"]: item for item in normalized["items"]}
+    assert by_code["A.SHF"]["rebalance_action"] == "持仓一致"
+    assert by_code["B.SHF"]["rebalance_action"] == "缓冲带免动"
+    assert by_code["C.SHF"]["rebalance_action"] == "空仓观望"
+    assert normalized["summary"]["action_counts"] == {
+        "rebalance": 1, "roll": 1, "buffered": 1, "aligned": 1, "flat": 1, "init": 0,
+    }
+
+
+def test_ui_header_decoupled_and_futures_core_columns() -> None:
+    ui = (ROOT / "lib/research-hub-ui.js").read_text(encoding="utf-8")
+    header_start = ui.index("h('header', { style: { display: 'flex'")
+    header_end = ui.index("dryRun ? h('div', { 'data-testid': 'research-hub-dryrun-banner'", header_start)
+    header = ui[header_start:header_end]
+    for forbidden in ("research-hub-stage1-button", "research-hub-stage2-button", "搜热点生成今日计划", "载入回放", "StageLight", "沙盒调参"):
+        assert forbidden not in header
+    toolbar_start = ui.index("const themeToolbar = h('div'")
+    toolbar_end = ui.index("return h('div', { style: rootStyle", toolbar_start)
+    toolbar = ui[toolbar_start:toolbar_end]
+    for required in ("research-hub-stage1-button", "research-hub-stage2-button", "搜热点生成计划", "载入回放", "StageLight", "沙盒调参"):
+        assert required in toolbar
+    assert "tab === 'theme' ? themeToolbar : null" in ui
+    assert "useState('confirmed')" in ui
+    assert "当前已定组合" in ui and "观察仓池 (watchlist)" in ui
+    assert "['品种', '板块', '共振结论', '综合分', '三周期 (近 / 中 / 远)'" in ui
+
+
+def test_stage1_resolves_plan_from_existing_stage1_and_legacy_without_plan_file(tmp_path: Path, monkeypatch) -> None:
+    # 已有正式 stage1.json、但 plans/<date>.json 缺失。
+    fixture = json.loads((ROOT / "src/research-hub/replays/2026-12-21.json").read_text(encoding="utf-8"))
+    payload = fixture["stage1"]["payload"]
+    run = tmp_path / "output/research-hub/runs/2026-12-21"
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "stage1.json").write_text(json.dumps(fixture["stage1"], ensure_ascii=False), encoding="utf-8")
+    plan = hub_runtime.resolve_or_synthesize_plan(tmp_path, "2026-12-21")
+    assert plan["event"]["theme_id"] == payload["event"]["theme_id"]
+    assert plan["theme_meta"]["members"] == payload["theme_meta"]["members"]
+    captured = {}
+
+    def fake_freeze(root, trade_date, plan_file=None, plan=None, plan_source=None, token=None, token_root=None):
+        captured["plan"] = plan
+        return {"trade_date": trade_date, "frozen_at": "2026-12-21T08:00:00+08:00", "payload_sha256": "test"}
+
+    monkeypatch.setattr(hub_cli, "freeze_stage1", fake_freeze)
+    rc = hub_cli.main(["stage1", "--root", str(tmp_path), "--date", "2026-12-21"])
+    assert rc == 0
+    assert captured["plan"]["trade_date"] == "2026-12-21"
+    assert captured["plan"]["event"]["decision_time"] == "2026-12-21T09:25:00"
+    assert not (tmp_path / "output/research-hub/plans").exists()
+
+    # 旧面板 payload + overlay 也可以作为计划源。
+    legacy_root = tmp_path / "legacy"
+    legacy_dir = legacy_root / "output/theme-catalyst"
+    legacy_dir.mkdir(parents=True)
+    panel = {
+        "macro_sentiment_quantile": payload["macro_sentiment_quantile"],
+        "event": payload["event"], "histories": payload["histories"],
+        "auctions": {code: {k: v for k, v in sample.items() if k != "raw"} for code, sample in fixture["auction_snapshot"]["samples"].items()},
+    }
+    (legacy_dir / "panel_payload.json").write_text(json.dumps(panel, ensure_ascii=False), encoding="utf-8")
+    (legacy_dir / "themes_registry.overlay.json").write_text(json.dumps({
+        "version": "workspace-dynamic", "themes": {payload["event"]["theme_id"]: payload["theme_meta"]},
+    }, ensure_ascii=False), encoding="utf-8")
+    legacy_plan = hub_runtime.resolve_or_synthesize_plan(legacy_root, "2026-12-21", dryrun=True)
+    assert legacy_plan["event"]["theme_id"] == payload["event"]["theme_id"]
+    assert len(legacy_plan["theme_meta"]["members"]) == 4
+    with pytest.raises(hub_runtime.HubRuntimeError, match="尚未生成 2026-12-21 的盘前题材计划"):
+        hub_runtime.resolve_or_synthesize_plan(tmp_path / "nothing", "2026-12-21")
+
+
+def test_provision_assets_include_portfolio_tracker_management() -> None:
+    host = (ROOT / "src/index.js").read_text(encoding="utf-8")
+    client = (ROOT / "lib/client.js").read_text(encoding="utf-8")
+    assert "'scripts/manage_holdings.py'" in host
+    assert "'scripts/portfolio-tracker/SKILL.md'" in host
+    assert "portfolio-tracker', 'scripts', 'manage_holdings.py'" in host
+    assert "case 'portfolio-tracker':" in client
+    for asset in (
+        "scripts/manage_holdings.py", "scripts/portfolio-tracker/SKILL.md",
+        "scripts/fetch_quotes.py", "scripts/fetch_forecast.py",
+        "scripts/stock-valuation/SKILL.md", "scripts/stock-valuation/data-source.md",
+    ):
+        assert asset in client
+
+
+def test_dynamic_memory_filters_inactive_and_ignores_static_seed(tmp_path: Path) -> None:
+    theme_meta = {
+        "name": "动态新题材", "updated_at": "2026-12-21", "summary": "隔夜催化",
+        "members": [
+            {"ts_code": "000158.SZ", "name": "过时常山北明", "tier": "leader_10cm", "board_limit": 10.0, "active": False, "last_verified_at": "2026-12-01", "note": "已掉队"},
+            {"ts_code": "603001.SH", "name": "新龙头", "tier": "leader_10cm", "board_limit": 10.0, "active": True},
+            {"ts_code": "688001.SH", "name": "新先锋", "tier": "elastic_20cm", "board_limit": 20.0, "purity": "high", "active": True},
+        ],
+        "blacklist": [],
+    }
+    assert [m["ts_code"] for m in hub_runtime._active_members(theme_meta, "2026-12-21T09:25:00")] == ["603001.SH", "688001.SH"]
+    event = hub_runtime.CatalystEvent("dynamic_new", "A", "2026-12-19T08:00:00", "2026-12-21T09:25:00")
+    auctions = {
+        "603001.SH": hub_runtime.AuctionBar("603001.SH", 3.0, 1500, 100000),
+        "688001.SH": hub_runtime.AuctionBar("688001.SH", 3.0, 1500, 100000),
+    }
+    result = hub_runtime.evaluate_auction_dispatch(theme_meta, event, {}, auctions)
+    assert {d["ts_code"] for d in result["candidate_diagnostics"]} == {"603001.SH", "688001.SH"}
+    # CLI 只读工作区动态库；即使工作区存在静态种子路径，也不会回退或强合并基础池。
+    overlay = tmp_path / "output/theme-catalyst/themes_registry.overlay.json"
+    overlay.parent.mkdir(parents=True)
+    payload = {
+        "macro_sentiment_quantile": 0.55,
+        "event": {"theme_id": "dynamic_new", "catalyst_level": "A", "pub_time": "2026-12-19T08:00:00", "decision_time": "2026-12-21T09:25:00"},
+        "histories": {"603001.SH": {}, "688001.SH": {}},
+        "auctions": {code: {"open_pct": 3.0, "auction_amt": 1500, "prev_day_amt": 100000} for code in auctions},
+    }
+    input_json = tmp_path / "payload.json"
+    input_json.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    env = os.environ.copy(); env["PYTHONPATH"] = str(ROOT / "src")
+    missing = subprocess.run(
+        [sys.executable, "-m", "quantify.theme_catalyst.cli", "--input-json", str(input_json)],
+        cwd=str(tmp_path), env=env, capture_output=True, text=True, check=False,
+    )
+    assert missing.returncode == 1 and "动态题材记忆库不存在" in missing.stdout
+    overlay.write_text(json.dumps({"version": "workspace-dynamic", "themes": {"dynamic_new": theme_meta}}, ensure_ascii=False), encoding="utf-8")
+    ok = subprocess.run(
+        [sys.executable, "-m", "quantify.theme_catalyst.cli", "--overlay", str(overlay), "--input-json", str(input_json)],
+        cwd=str(tmp_path), env=env, capture_output=True, text=True, check=False,
+    )
+    assert ok.returncode == 0, ok.stderr + ok.stdout
+    cli_result = json.loads(ok.stdout)
+    assert {d["ts_code"] for d in cli_result["candidate_diagnostics"]} == {"603001.SH", "688001.SH"}
+
+
+def test_scheduled_session_claim_idempotency_and_stage_time(tmp_path: Path) -> None:
+    script = r"""
+import { Readable } from 'node:stream'
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const workspace = process.argv[1]
+const repo = process.argv[2]
+const host = await import(pathToFileURL(`${repo}/src/index.js`).href)
+const schedMod = await import(pathToFileURL(`${repo}/src/research-hub/scheduler.js`).href)
+const settings = { get: () => ({ researchHubWorkspace: workspace }), watch: () => () => {}, update: async () => {} }
+const scheduler = schedMod.createResearchHubScheduler({ pluginRoot: repo, getWorkspaceRoot: () => workspace, python: 'python3' })
+const handler = host.createResearchHubScheduledSessionHandler(settings, scheduler)
+function req(method, body) {
+  const r = method === 'POST' ? Readable.from([Buffer.from(JSON.stringify(body || {}))]) : Readable.from([])
+  r.method = method; r.url = '/plugins/advisor-agent/research-hub/scheduled-session'; r.socket = { remoteAddress: '127.0.0.1' }; r.headers = { host: '127.0.0.1:50142' }; return r
+}
+function invoke(r) { return new Promise((resolve,reject) => { const res = { writeHead(s){this.status=s}, end(chunk){resolve({status:this.status,json:JSON.parse(chunk)})} }; Promise.resolve(handler(r,res)).catch(reject) }) }
+const date = '2026-12-21'
+scheduler.enqueueScheduledSession(workspace, date, 'stage1')
+const claims = await Promise.all([
+  invoke(req('POST',{workspaceRoot:workspace,action:'claim',tradeDate:date})),
+  invoke(req('POST',{workspaceRoot:workspace,action:'claim',tradeDate:date})),
+])
+const tasks = claims.map(c => c.json.task).filter(Boolean)
+assert.equal(tasks.length, 1); assert.equal(tasks[0].stage,'stage1'); assert.equal(tasks[0].dryRun,false)
+const dup = await invoke(req('POST',{workspaceRoot:workspace,action:'claim',tradeDate:date}))
+assert.equal(dup.json.task,null)
+const reported = await invoke(req('POST',{workspaceRoot:workspace,action:'report',tradeDate:date,stage:'stage1',sessionId:'sess-09am'}))
+assert.equal(reported.status,200); assert.equal(reported.json.dispatch.stage1_session_id,'sess-09am')
+scheduler.enqueueScheduledSession(workspace, date, 'stage2', 'sess-09am', {action:'ANCHOR_OK_NO_COMFORT_TARGET'})
+const s2claims = await Promise.all([
+  invoke(req('POST',{workspaceRoot:workspace,action:'claim',tradeDate:date})),
+  invoke(req('POST',{workspaceRoot:workspace,action:'claim',tradeDate:date})),
+])
+const s2 = s2claims.map(c => c.json.task).filter(Boolean)
+assert.equal(s2.length,1); assert.equal(s2[0].stage,'stage2'); assert.equal(s2[0].sessionId,'sess-09am'); assert.equal(s2[0].dryRun,false)
+const dispatch = schedMod.readSessionDispatch(workspace,date)
+assert.ok(dispatch.stage1_claim_at); assert.ok(dispatch.stage2_claim_at); assert.equal(dispatch.stage1_session_id,'sess-09am')
+assert.equal(schedMod.nextStageTrigger('stage1', new Date('2026-12-21T00:30:00Z')).toISOString(), '2026-12-21T01:00:00.000Z')
+assert.equal(schedMod.HUB_STAGE_TIMES.stage1, '09:00:00')
+console.log('scheduled-session claim idempotency ok')
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script, str(tmp_path), str(ROOT)],
+        capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "scheduled-session claim idempotency ok" in proc.stdout

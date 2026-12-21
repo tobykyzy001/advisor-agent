@@ -32,7 +32,7 @@ from .engine import (
 
 SCHEMA_VERSION = 1
 HUB_DIR = Path("output") / "research-hub"
-STAGE1_TIME = "08:00:00"
+STAGE1_TIME = "09:00:00"
 STAGE2_TIME = "09:25:02"
 CONFIG_TUPLE_FIELDS = ("elastic_20cm_open_range", "core_10cm_open_range")
 
@@ -143,7 +143,7 @@ def _active_members(theme_meta: dict, decision_time: str) -> list[dict]:
     return [
         item
         for item in theme_meta.get("members", [])
-        if item.get("ts_code") not in blacklisted
+        if item.get("ts_code") not in blacklisted and item.get("active", True) is not False
     ]
 
 
@@ -221,17 +221,71 @@ def _active_member_codes(theme_meta: dict, decision_time: str) -> list[str]:
     return [member["ts_code"] for member in _active_members(theme_meta, decision_time)]
 
 
+def _plan_from_payload(payload: dict, trade_date: str) -> dict:
+    return {
+        "trade_date": _normalize_date(str(payload.get("trade_date") or trade_date)),
+        "event": copy.deepcopy(payload["event"]),
+        "theme_meta": copy.deepcopy(payload["theme_meta"]),
+        "macro_sentiment_quantile": float(payload.get("macro_sentiment_quantile", 0.55)),
+        "config": copy.deepcopy(payload.get("config") or {}),
+        "sources": copy.deepcopy(
+            (payload.get("sources") or {}).get("plan", {}).get("declared_sources", [])
+        ),
+    }
+
+
+def resolve_or_synthesize_plan(
+    root: str | Path,
+    trade_date: str,
+    *,
+    dryrun: bool = False,
+    explicit_plan: str | Path | dict | None = None,
+) -> dict:
+    """按固定优先级解析盘前计划；缺失 plan 文件时从旧冻结或旧面板 payload 合成。"""
+    root = Path(root).resolve()
+    trade_date = _normalize_date(trade_date)
+    if explicit_plan is not None:
+        if isinstance(explicit_plan, dict):
+            return copy.deepcopy(explicit_plan)
+        path = Path(explicit_plan)
+        if not path.is_absolute():
+            path = root / path
+        return copy.deepcopy(_read_json(path))
+    dry_plan = root / "output" / "research-hub" / "_dryrun" / "plans" / f"{trade_date}.json"
+    formal_plan = plan_path(root, trade_date)
+    for path in ([dry_plan, formal_plan] if dryrun else [formal_plan]):
+        if path.is_file():
+            return copy.deepcopy(_read_json(path))
+    stage_files = [dryrun_stage_root(root) / "output" / "research-hub" / "runs" / trade_date / "stage1.json"]
+    stage_files.append(run_dir(root, trade_date) / "stage1.json")
+    if not dryrun:
+        stage_files.reverse()
+    for stage_file in stage_files:
+        if stage_file.is_file():
+            payload = verify_stage1(_read_json(stage_file), trade_date)
+            return _plan_from_payload(payload, trade_date)
+    legacy = _load_legacy_panel(root, trade_date)
+    if legacy is not None:
+        return _plan_from_payload(legacy["stage1"]["payload"], trade_date)
+    raise HubRuntimeError(
+        f"尚未生成 {trade_date} 的盘前题材计划；请先点击「🤖 搜热点生成今日计划」由 Agent 检索盘前催化并建池。"
+    )
+
+
 def freeze_stage1(
     root: str | Path,
     trade_date: str,
     *,
     plan_file: str | Path | None = None,
+    plan: dict | None = None,
+    plan_source: str | None = None,
     token: str | None = None,
     token_root: str | Path | None = None,
 ) -> dict:
     trade_date = _normalize_date(trade_date)
     path = Path(plan_file) if plan_file else plan_path(root, trade_date)
-    plan = copy.deepcopy(_read_json(path))
+    plan_supplied = plan is not None
+    plan = copy.deepcopy(plan) if plan is not None else copy.deepcopy(_read_json(path))
     _validate_plan(plan, trade_date)
     event = plan["event"]
     active = _active_members(plan["theme_meta"], event["decision_time"])
@@ -252,7 +306,7 @@ def freeze_stage1(
         "market_context": market_context,
         "sources": {
             "plan": {
-                "path": str(path),
+                "path": plan_source or (str(path) if not plan_supplied else "synthesized"),
                 "declared_sources": plan.get("sources", []),
                 "note": "event/theme/pool 属盘前冻结输入；历史价量换手由 Python 从公开数据源补齐",
             },
@@ -290,12 +344,15 @@ def freeze_stage1(
 
 
 def _bar_from_sample(code: str, sample: dict) -> AuctionBar:
+    ref_day_amt = sample.get("ref_day_amt")
     return AuctionBar(
         ts_code=code,
         open_pct=float(sample["open_pct"]),
         auction_amt=float(sample["auction_amt"]),
         prev_day_amt=float(sample["prev_day_amt"]),
         bid_lock_ratio=float(sample.get("bid_lock_ratio", 0.0)),
+        ref_day_amt=float(ref_day_amt) if ref_day_amt is not None else None,
+        is_backfill=bool(sample.get("is_backfill", False)),
     )
 
 
@@ -459,7 +516,9 @@ def _build_live_snapshot(
             ),
             "auction_amt": float(quote["auction_amt"]),
             "prev_day_amt": float(context[code]["prev_day_amt"]),
+            "ref_day_amt": context[code].get("ref_day_amt"),
             "bid_lock_ratio": float(quote.get("bid_lock_ratio", 0.0)),
+            "is_backfill": False,
             "raw": quote,
         }
     return {
@@ -503,7 +562,9 @@ def backfill_stage2(root: str | Path, trade_date: str) -> dict:
             ),
             "auction_amt": float(sample["auction_amt"]),
             "prev_day_amt": float(context[code]["prev_day_amt"]),
+            "ref_day_amt": context[code].get("ref_day_amt"),
             "bid_lock_ratio": 0.0,
+            "is_backfill": True,
             "raw": sample,
         }
     snapshot = {
@@ -663,19 +724,14 @@ def _load_legacy_panel(root: str | Path, trade_date: str | None = None) -> dict 
     panel_date = str(event["decision_time"])[:10]
     if trade_date is not None and panel_date != _normalize_date(trade_date):
         return None
-    registry_path = (
-        Path(__file__).resolve().parents[3]
-        / ".agents" / "skills" / "theme-catalyst" / "themes_registry.json"
-    )
-    base = _read_json(registry_path) if registry_path.is_file() else {"themes": {}}
-    themes = dict(base.get("themes") or {})
     overlay_path = root / "output" / "theme-catalyst" / "themes_registry.overlay.json"
+    themes: dict = {}
     if overlay_path.is_file():
         overlay = _read_json(overlay_path) or {}
-        themes.update(overlay.get("themes") or {})
+        themes = dict(overlay.get("themes") or {})
     theme_id = event.get("theme_id")
     if theme_id not in themes:
-        raise HubRuntimeError(f"旧面板 theme_id={theme_id} 不在基础/overlay 注册表内")
+        raise HubRuntimeError(f"旧面板 theme_id={theme_id} 不在工作区动态题材记忆库内")
     theme_meta = copy.deepcopy(themes[theme_id])
     auctions = payload.get("auctions") or {}
     active_codes = _active_member_codes(theme_meta, event["decision_time"])

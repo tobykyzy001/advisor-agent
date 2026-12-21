@@ -66,7 +66,23 @@ def build_sector_summary(items: list[dict]) -> list[dict]:
 
 
 def decorate_futures_payload(raw: dict) -> dict:
-    items = raw.get("items") or []
+    items = [dict(item) for item in (raw.get("items") or [])]
+    for item in items:
+        target = float(item.get("target_weight_pct") or 0.0)
+        exec_weight = float(item.get("exec_weight_pct", item.get("weight_pct", 0.0)) or 0.0)
+        action = item.get("rebalance_action")
+        if abs(exec_weight) <= 1e-4 and abs(target) <= 1e-4:
+            item["rebalance_action"] = "空仓观望"
+        elif action in {"缓冲带免动", "无变化"} and abs(target - exec_weight) <= 1e-4:
+            item["rebalance_action"] = "持仓一致"
+    action_counts = {
+        "rebalance": sum(1 for item in items if item.get("rebalance_action") in {"需调仓", "需调仓(转向)"}),
+        "roll": sum(1 for item in items if item.get("rebalance_action") == "换月移仓"),
+        "buffered": sum(1 for item in items if item.get("rebalance_action") == "缓冲带免动"),
+        "aligned": sum(1 for item in items if item.get("rebalance_action") == "持仓一致"),
+        "flat": sum(1 for item in items if item.get("rebalance_action") == "空仓观望"),
+        "init": sum(1 for item in items if item.get("rebalance_action") == "首建"),
+    }
     params = raw.get("params") or {}
     sector_summary = raw.get("sector_summary") or build_sector_summary(items)
     long_exp = sum(max(float(item.get("exec_weight_pct") or 0.0), 0.0) for item in items)
@@ -115,6 +131,7 @@ def decorate_futures_payload(raw: dict) -> dict:
             "buffer_counts": params.get("buffer_counts") or {
                 "rebalance": 0, "roll": 0, "hold": 0, "init": 0,
             },
+            "action_counts": action_counts,
             "risk": {
                 "roll_alerts": roll_alerts,
                 "high_volatility": high_vol,

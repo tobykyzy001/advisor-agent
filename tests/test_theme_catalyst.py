@@ -244,16 +244,16 @@ class TestThemeCatalystEngine(unittest.TestCase):
         }
         auctions = {
             "603232.SH": AuctionBar(
-                "603232.SH", 4.59, 2825.36, 114546.57
+                "603232.SH", 3.00, 2000.0, 100000.0
             ),
             "688489.SH": AuctionBar(
-                "688489.SH", 14.47, 3738.39, 71455.57
+                "688489.SH", 2.00, 3000.0, 100000.0
             ),
             "002268.SZ": AuctionBar(
-                "002268.SZ", 1.12, 17929.91, 532780.07
+                "002268.SZ", 1.10, 10000.0, 300000.0
             ),
             "300579.SZ": AuctionBar(
-                "300579.SZ", 2.61, 419.72, 39926.67
+                "300579.SZ", 2.61, 500.0, 40000.0
             ),
         }
 
@@ -325,6 +325,36 @@ class TestThemeCatalystEngine(unittest.TestCase):
             self.assertIsNone(item["composite_score"])
             self.assertFalse(item["checks"]["auction_data"]["passed"])
             self.assertIn("AUCTION_DATA", item["blocking_reasons"])
+
+    def test_robust_ref_amount_unlocks_large_auction_and_elastic_anchor(self) -> None:
+        """稳健分母避免天量昨额错杀，并允许合规20cm先锋独立确认锚点。"""
+        meta = {
+            "name": "微观结构测试",
+            "members": [
+                {"ts_code": "000001.SZ", "name": "10cm观察", "tier": "leader_10cm", "board_limit": 10.0, "purity": "medium"},
+                {"ts_code": "688001.SH", "name": "弹性先锋", "tier": "elastic_20cm", "board_limit": 20.0, "purity": "high"},
+                {"ts_code": "002001.SZ", "name": "容量中军", "tier": "capacity_core", "board_limit": 10.0, "purity": "medium"},
+            ],
+            "blacklist": [],
+        }
+        event = CatalystEvent("微观结构", "A", "2026-12-19T08:00:00", "2026-12-21T09:25:00")
+        auctions = {
+            "000001.SZ": AuctionBar("000001.SZ", 3.0, 1500.0, 100000.0, ref_day_amt=70000.0),
+            "688001.SH": AuctionBar("688001.SH", 14.47, 3738.0, 71455.0, ref_day_amt=71455.0),
+            "002001.SZ": AuctionBar("002001.SZ", 1.12, 17930.0, 532780.0, ref_day_amt=316136.0),
+        }
+        res = evaluate_auction_dispatch(meta, event, {}, auctions, macro_sentiment_quantile=0.55)
+        self.assertEqual(res["action"], "ANCHOR_OK_NO_COMFORT_TARGET")
+        self.assertEqual(res["picks"], [])
+        self.assertEqual(res["anchors"][0]["ts_code"], "688001.SH")
+        self.assertEqual(res["anchors"][0]["anchor_type"], "elastic_20cm_leader")
+        by_code = {d["ts_code"]: d for d in res["candidate_diagnostics"]}
+        self.assertTrue(by_code["002001.SZ"]["checks"]["auction_volume"]["passed"])
+        self.assertAlmostEqual(by_code["002001.SZ"]["robust_auc_ratio"], 0.0567, places=4)
+        self.assertIn("稳健量比", by_code["002001.SZ"]["checks"]["auction_volume"]["actual"])
+        self.assertIn("17930万", by_code["002001.SZ"]["checks"]["auction_volume"]["actual"])
+        self.assertIn("过热超出舒适区", res["reason"])
+        self.assertIn("中军高开未达右侧阈值", res["reason"])
 
 
 if __name__ == "__main__":
