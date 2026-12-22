@@ -1,0 +1,1059 @@
+{
+  "schema_version": 1,
+  "stage": "stage1",
+  "trade_date": "2026-12-22",
+  "frozen_at": "2026-12-23T00:44:47+08:00",
+  "payload": {
+    "trade_date": "2026-12-22",
+    "event": {
+      "theme_id": "commercial_space_reuse",
+      "catalyst_level": "S",
+      "pub_time": "2026-12-22T08:26:30",
+      "decision_time": "2026-12-22T09:25:00",
+      "summary": "央视新闻客户端（央广网）2026-12-22 08:26:30《美“星舰”V3版新型助推器首次被发射塔捕获回收》：北京时间12月22日05:14许（美国中部时间21日15:14许）SpaceX星舰第16次试飞升空，一二级分离后飞船完成入轨点火进入预定地球轨道；V3版“超级重型”助推器按计划返回发射场、首次由发射塔机械臂捕获回收；飞船计划约22.5小时后返回尝试塔臂捕获（新华社05:20:08、央视06:08:18交叉）。定级S：可复用火箭工程实测突破（底层范式验证）；但为SpaceX进展，未披露A股公司供货合同、订单或收入，A股池为国内星河动力/蓝箭等可复用火箭产业链映射，事件映射不等同业绩兑现。T-1（12-21）池内8只全部收涨：广联航空+5.69%、超捷股份+5.44%、航宇科技+5.03%、航天电子+4.53%、铂力特+3.93%、派克新材+2.99%、斯瑞新材+2.72%、泰胜风能+2.52%。本计划取5只核心（2只10cm锚点候选+3只20cm弹性）。"
+    },
+    "theme_meta": {
+      "name": "商业航天与可复用火箭产业链",
+      "keywords": [
+        "商业航天",
+        "可重复使用火箭",
+        "垂直起降回收",
+        "火箭贮箱",
+        "推力室内壁",
+        "液氧煤油发动机"
+      ],
+      "members": [
+        {
+          "ts_code": "600879.SH",
+          "name": "航天电子",
+          "tier": "leader_10cm",
+          "board_limit": 10.0,
+          "purity": "low",
+          "note": "2025年年报：惯性与导航、测控通信与网络信息、微电子、机电组件等航天电子产品约七成营收，主要配套航天及国防；未单列商业航天或可复用火箭收入，纯度保守定为low。证券时报12月8日16:59报道其尾盘拉升封涨停，12月9日21世纪经济报道称其为板块率先封板的央企平台阵眼，按10cm情绪龙头定位。 2026-12-21复核保留：12月8日+10.02%涨停后12月9-18日横盘，12月18日-1.49%报11.25元，仍为10cm央企航天电子配套阵眼；纯度low。 2026-12-22复核：12月21日+4.53%报11.76元，成交87.33万手/8.73亿元；星舰V3助推器首次塔捕回收+国内低轨卫星组网映射，10cm央企航天电子阵眼，保留leader_10cm。",
+          "last_verified_at": "2026-12-22",
+          "active": true
+        },
+        {
+          "ts_code": "605123.SH",
+          "name": "派克新材",
+          "tier": "capacity_core",
+          "board_limit": 10.0,
+          "purity": "low",
+          "note": "中原证券2026年5月20日研报：公司是蓝箭航天等国内头部商业火箭公司的锻件供应商，布局商业航天打造长期增长点；2025年总营收35.43亿元，商业航天收入贡献未单列，纯度保守定为low，按10cm大市值锻件容量中军定位。 2026-12-21复核保留：12月8日+6.69%后回落，12月18日-1.37%报64.23元，蓝箭航天等商业火箭锻件供应逻辑未变；容量中军，纯度low。 2026-12-22复核：12月21日+2.99%报66.15元；蓝箭等商业火箭锻件供应逻辑未变，容量中军，纯度low，保留capacity_core。",
+          "last_verified_at": "2026-12-22",
+          "active": true
+        },
+        {
+          "ts_code": "300900.SZ",
+          "name": "广联航空",
+          "tier": "elastic_20cm",
+          "board_limit": 20.0,
+          "purity": "high",
+          "note": "公司12月16日公告：控股子公司天津跃峰与北京星河动力装备科技有限公司签署《某型号火箭贮箱壳体组件加工合同》，含税金额6600万元，占2025年度经审计营业收入5.76%；为星河动力直接结构件订单，按20cm订单弹性标的定位。 2026-12-21复核保留：12月16日18:53人民财讯/23:20公告，控股子公司天津跃峰与北京星河动力装备签署《某型号火箭贮箱壳体组件加工合同》含税6600万元、占2025年经审计营收5.76%，合同已生效；12月18日-2.07%报17.06元。直接订单、20cm订单弹性标的，保留elastic_20cm。 2026-12-22复核：12月21日+5.69%报18.03元，成交31.10万手；星河动力6600万元火箭贮箱壳体组件合同+星舰塔捕回收映射，20cm订单弹性，保留elastic_20cm。",
+          "last_verified_at": "2026-12-22",
+          "active": true
+        },
+        {
+          "ts_code": "688102.SH",
+          "name": "斯瑞新材",
+          "tier": "elastic_20cm",
+          "board_limit": 20.0,
+          "purity": "high",
+          "note": "2025年年报及2026年5月21日投资者关系记录：公司铜铬锆合金及零部件用于百吨级液体火箭发动机推力室内壁，主要客户包括蓝箭航天、九州云箭、深蓝航天，产品应用于朱雀三号；截至2025年末形成年产250余台套推力室内外壁成品加工产能，属可回收液体发动机核心材料，按20cm弹性先锋定位。 2026-12-21复核保留：12月18日-2.65%报23.18元；铜铬锆合金及零部件用于百吨级液体火箭发动机推力室内壁（蓝箭/九州云箭/深蓝航天，朱雀三号），年产250余台套成品加工产能；20cm先锋，纯度high。 2026-12-22复核：12月21日+2.72%报23.81元；铜铬锆合金推力室内壁（朱雀三号等）业务未变，20cm先锋，纯度high，保留elastic_20cm。",
+          "last_verified_at": "2026-12-22",
+          "active": true
+        },
+        {
+          "ts_code": "301005.SZ",
+          "name": "超捷股份",
+          "tier": "elastic_20cm",
+          "board_limit": 20.0,
+          "purity": "medium",
+          "note": "公司2026年1月6日投资者关系记录：商业航天火箭结构件2025年已稳定小批量交付并初步形成小幅盈利，可回收箭体检修、局部更换带来持续售后需求；公开报道列产品包括壳段、整流罩、燃料贮箱、发动机阀门，客户包括蓝箭航天、天兵科技等。汽车紧固件仍是主业，商业航天收入与利润未单列，纯度medium，按20cm弹性定位。 2026-12-21复核保留：12月18日-3.64%报42.07元；火箭壳段、整流罩、燃料贮箱、发动机阀门等结构件2025年已稳定小批量交付并初步盈利，客户包括蓝箭航天、天兵科技等；商业航天收入未单列，20cm弹性，纯度medium。 2026-12-22复核：12月21日+5.44%报44.36元，成交32.74万手；火箭壳段/整流罩/贮箱等结构件小批量交付并初步盈利，20cm弹性，纯度medium，保留elastic_20cm。",
+          "last_verified_at": "2026-12-22",
+          "active": true
+        }
+      ],
+      "blacklist": []
+    },
+    "themes": [
+      {
+        "event": {
+          "theme_id": "commercial_space_reuse",
+          "catalyst_level": "S",
+          "pub_time": "2026-12-22T08:26:30",
+          "decision_time": "2026-12-22T09:25:00",
+          "summary": "央视新闻客户端（央广网）2026-12-22 08:26:30《美“星舰”V3版新型助推器首次被发射塔捕获回收》：北京时间12月22日05:14许（美国中部时间21日15:14许）SpaceX星舰第16次试飞升空，一二级分离后飞船完成入轨点火进入预定地球轨道；V3版“超级重型”助推器按计划返回发射场、首次由发射塔机械臂捕获回收；飞船计划约22.5小时后返回尝试塔臂捕获（新华社05:20:08、央视06:08:18交叉）。定级S：可复用火箭工程实测突破（底层范式验证）；但为SpaceX进展，未披露A股公司供货合同、订单或收入，A股池为国内星河动力/蓝箭等可复用火箭产业链映射，事件映射不等同业绩兑现。T-1（12-21）池内8只全部收涨：广联航空+5.69%、超捷股份+5.44%、航宇科技+5.03%、航天电子+4.53%、铂力特+3.93%、派克新材+2.99%、斯瑞新材+2.72%、泰胜风能+2.52%。本计划取5只核心（2只10cm锚点候选+3只20cm弹性）。"
+        },
+        "theme_meta": {
+          "name": "商业航天与可复用火箭产业链",
+          "keywords": [
+            "商业航天",
+            "可重复使用火箭",
+            "垂直起降回收",
+            "火箭贮箱",
+            "推力室内壁",
+            "液氧煤油发动机"
+          ],
+          "members": [
+            {
+              "ts_code": "600879.SH",
+              "name": "航天电子",
+              "tier": "leader_10cm",
+              "board_limit": 10.0,
+              "purity": "low",
+              "note": "2025年年报：惯性与导航、测控通信与网络信息、微电子、机电组件等航天电子产品约七成营收，主要配套航天及国防；未单列商业航天或可复用火箭收入，纯度保守定为low。证券时报12月8日16:59报道其尾盘拉升封涨停，12月9日21世纪经济报道称其为板块率先封板的央企平台阵眼，按10cm情绪龙头定位。 2026-12-21复核保留：12月8日+10.02%涨停后12月9-18日横盘，12月18日-1.49%报11.25元，仍为10cm央企航天电子配套阵眼；纯度low。 2026-12-22复核：12月21日+4.53%报11.76元，成交87.33万手/8.73亿元；星舰V3助推器首次塔捕回收+国内低轨卫星组网映射，10cm央企航天电子阵眼，保留leader_10cm。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            },
+            {
+              "ts_code": "605123.SH",
+              "name": "派克新材",
+              "tier": "capacity_core",
+              "board_limit": 10.0,
+              "purity": "low",
+              "note": "中原证券2026年5月20日研报：公司是蓝箭航天等国内头部商业火箭公司的锻件供应商，布局商业航天打造长期增长点；2025年总营收35.43亿元，商业航天收入贡献未单列，纯度保守定为low，按10cm大市值锻件容量中军定位。 2026-12-21复核保留：12月8日+6.69%后回落，12月18日-1.37%报64.23元，蓝箭航天等商业火箭锻件供应逻辑未变；容量中军，纯度low。 2026-12-22复核：12月21日+2.99%报66.15元；蓝箭等商业火箭锻件供应逻辑未变，容量中军，纯度low，保留capacity_core。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            },
+            {
+              "ts_code": "300900.SZ",
+              "name": "广联航空",
+              "tier": "elastic_20cm",
+              "board_limit": 20.0,
+              "purity": "high",
+              "note": "公司12月16日公告：控股子公司天津跃峰与北京星河动力装备科技有限公司签署《某型号火箭贮箱壳体组件加工合同》，含税金额6600万元，占2025年度经审计营业收入5.76%；为星河动力直接结构件订单，按20cm订单弹性标的定位。 2026-12-21复核保留：12月16日18:53人民财讯/23:20公告，控股子公司天津跃峰与北京星河动力装备签署《某型号火箭贮箱壳体组件加工合同》含税6600万元、占2025年经审计营收5.76%，合同已生效；12月18日-2.07%报17.06元。直接订单、20cm订单弹性标的，保留elastic_20cm。 2026-12-22复核：12月21日+5.69%报18.03元，成交31.10万手；星河动力6600万元火箭贮箱壳体组件合同+星舰塔捕回收映射，20cm订单弹性，保留elastic_20cm。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            },
+            {
+              "ts_code": "688102.SH",
+              "name": "斯瑞新材",
+              "tier": "elastic_20cm",
+              "board_limit": 20.0,
+              "purity": "high",
+              "note": "2025年年报及2026年5月21日投资者关系记录：公司铜铬锆合金及零部件用于百吨级液体火箭发动机推力室内壁，主要客户包括蓝箭航天、九州云箭、深蓝航天，产品应用于朱雀三号；截至2025年末形成年产250余台套推力室内外壁成品加工产能，属可回收液体发动机核心材料，按20cm弹性先锋定位。 2026-12-21复核保留：12月18日-2.65%报23.18元；铜铬锆合金及零部件用于百吨级液体火箭发动机推力室内壁（蓝箭/九州云箭/深蓝航天，朱雀三号），年产250余台套成品加工产能；20cm先锋，纯度high。 2026-12-22复核：12月21日+2.72%报23.81元；铜铬锆合金推力室内壁（朱雀三号等）业务未变，20cm先锋，纯度high，保留elastic_20cm。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            },
+            {
+              "ts_code": "301005.SZ",
+              "name": "超捷股份",
+              "tier": "elastic_20cm",
+              "board_limit": 20.0,
+              "purity": "medium",
+              "note": "公司2026年1月6日投资者关系记录：商业航天火箭结构件2025年已稳定小批量交付并初步形成小幅盈利，可回收箭体检修、局部更换带来持续售后需求；公开报道列产品包括壳段、整流罩、燃料贮箱、发动机阀门，客户包括蓝箭航天、天兵科技等。汽车紧固件仍是主业，商业航天收入与利润未单列，纯度medium，按20cm弹性定位。 2026-12-21复核保留：12月18日-3.64%报42.07元；火箭壳段、整流罩、燃料贮箱、发动机阀门等结构件2025年已稳定小批量交付并初步盈利，客户包括蓝箭航天、天兵科技等；商业航天收入未单列，20cm弹性，纯度medium。 2026-12-22复核：12月21日+5.44%报44.36元，成交32.74万手；火箭壳段/整流罩/贮箱等结构件小批量交付并初步盈利，20cm弹性，纯度medium，保留elastic_20cm。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            }
+          ],
+          "blacklist": []
+        }
+      },
+      {
+        "event": {
+          "theme_id": "post_quantum_security",
+          "catalyst_level": "A",
+          "pub_time": "2026-12-21T19:59:15",
+          "decision_time": "2026-12-22T09:25:00",
+          "summary": "中国经营报2026-12-21 19:59:15报道香港金管局12月21日宣布成立量子金融专家小组，初期工作涵盖后量子密码学（PQC）过渡方案制订及试行、量子密钥分发（QKD）先导计划、量子运算（QC）应用测试，成员包括中银香港、工银亚洲、汇丰、渣打、蚂蚁、中国电信、腾讯云等；金管局同时为PQC工具包引入开放授权（HKMA官方新闻稿12-21；每日经济新闻12-22 08:09:08早报）。叠加财联社12-21 16:12:53德银2027调查：网络安全威胁成全球市场首要风险（55.2%，上年7%）。定级A：监管机构推动PQC迁移试点，属产业级增量催化；未核到A股公司新增订单，不构成S。T-1（12-21）A股网络安全/量子科技全天领涨，财联社15:18涨停分析载86股涨停、海能达/太极股份3连板、天融信4天2板、三六零/启明星辰/中国软件等涨停、安恒信息/三未信安/亚信集团/宇信科技等20cm涨停；15:55连板分析称三未信安20cm涨停、格尔软件/吉大正元反抽涨停、电科网安创阶段新高；17:30焦点复盘列安恒信息、拓尔思、亚信集团等20cm涨停。排雷：同花顺12-22 02:02:22汇总三未信安、格尔软件、安恒信息、亚信集团、山石网科、电科网安12-21晚公告，抗量子业务处试点/推广期，相关收入百万级/占比低或无收入，短期业绩贡献有限，本轮偏情绪与主题驱动，不能把题材热度当作业绩。池内10cm锚点候选海能达/格尔软件、容量中军电科网安、20cm弹性三未信安/安恒信息。"
+        },
+        "theme_meta": {
+          "name": "后量子密码与抗量子迁移",
+          "keywords": [
+            "后量子密码",
+            "抗量子密码",
+            "PQC迁移",
+            "ML-KEM",
+            "ML-DSA",
+            "商用密码",
+            "量子安全"
+          ],
+          "members": [
+            {
+              "ts_code": "002583.SZ",
+              "name": "海能达",
+              "tier": "leader_10cm",
+              "board_limit": 10.0,
+              "purity": "low",
+              "note": "2026-12-21复核补入：10cm新晋前排，12月17日、18日2连板（12-18 +9.98%一字涨停，封单2.97亿元、封单力度2.26%，证券时报12-18 19:27）。2026-12-18 15:14九方智投《一图看懂量子科技产业链公司》列其为专网通信设备商，探索抗量子加密，应用于专网、应急通信链路安全。纯度low：抗量子加密为探索方向，未核到相关收入或订单；公司另有摩托罗拉商业秘密诉讼相关异动公告，波动风险高。 2026-12-22复核保留：12-21 09:25一字涨停+10.05%报11.28元，晋级3连板（财联社15:18涨停分析、15:55连板股分析），为板块10cm最高标；量子科技+网络安全+机器人多题材属性。抗量子密码仍为探索方向，未核到相关收入/订单，purity low。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            },
+            {
+              "ts_code": "603232.SH",
+              "name": "格尔软件",
+              "tier": "leader_10cm",
+              "board_limit": 10.0,
+              "purity": "medium",
+              "note": "2026年6月2日投资者关系记录：全线密码产品已初步具备抗量子能力，下一代数字信任基础设施NGPKI融合AIGIS-SIG/ENC等国产抗量子算法并兼容ML-KEM；抗量子项目已在银行、证券等行业立项并通过相关权威机构验收。华西证券12月6日周报称其当周5日4涨停，属10cm情绪龙头；PQC收入未单列。 2026-12-21复核保留：10cm历史龙头；12月2-7日曾5日4涨停，12月14-15日连续跌停后12月16-17日反弹+9.10%/+6.72%，12月18日-3.82%报20.92元，自12月10日阶段顶回撤约12.1%、见顶后累计换手1.41倍，未触发明显掉队阈值，保留leader_10cm；PQC收入未单列。 2026-12-22复核保留：12-21 +9.99%涨停报23.01元，09:34封板，属前期人气股反抽涨停（财联社15:18/15:55）；12-21晚风险提示公告称抗量子密码业务处市场推广初期、收入占比极小，对营收及利润贡献极其有限，后续存在重大不确定性（上海证券报，同花顺12-22 02:02:22）。purity medium（业务布局早、业绩未兑现）。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            },
+            {
+              "ts_code": "002268.SZ",
+              "name": "电科网安",
+              "tier": "capacity_core",
+              "board_limit": 10.0,
+              "purity": "medium",
+              "note": "2026年半年报摘要：以密码、网络安全、数据安全为三大主业，攻关抗量子密码实现技术，启动抗量子密码机等产品研制并编制抗量子密码迁移总体方案；量子信息、抗量子等新业务尚在布局培育期，未成为主营收入。10cm国资密码与网安容量中军。 2026-12-21复核保留并确认为阶段最强权重：12月3-9日5连板，12月17日再度涨停+10.02%、12月18日+5.96%报27.57元创阶段新高；抗量子密码机研制及迁移总体方案业务映射未变，仍为10cm国资密码网安容量中军。 2026-12-22复核保留：12-21 +7.54%报29.65元，成交65.89亿元，盘中最高30.33元，连续三日收盘涨幅偏离累计超20%、创阶段新高；12-22异常波动公告提示国内抗量子算法标准尚未正式发布，公司抗量子新业务尚在布局培育期、尚未产生业务收入；2026前三季度营收6.46亿元(-14.73%)、归母净利-2.13亿元，12-21静态市盈率434.75。容量中军地位保留，purity medium，业绩与估值风险高。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            },
+            {
+              "ts_code": "688489.SH",
+              "name": "三未信安",
+              "tier": "elastic_20cm",
+              "board_limit": 20.0,
+              "purity": "high",
+              "note": "2026年半年报：2024年发布全系列抗量子密码产品并在多行业试点迁移，2025年XS200芯片实现支持RISC-V指令集的可重构抗量子密码算法引擎，产品支持ML-KEM、ML-DSA等算法；华西证券12月6日周报称其当周涨逾120%，为20cm弹性先锋。PQC收入未单独披露。 2026-12-21复核保留：20cm高纯度弹性先锋；2026年4月发布新一代抗量子SPU芯片、6月推出SecQuan抗量子密码迁移平台（公司微信12-18/20），12月18日获财联社2026年度“最具投资价值奖”。12月15日-16.12%后12月16-18日反弹+9.09%/+5.93%/+1.35%，12月18日收46.50元；PQC收入未单独披露、尚未规模化。 2026-12-22复核保留：12-21高开高走20cm涨停+20.00%报55.80元，09:33封板，为20cm核心人气股（财联社15:18/15:55）；11-10至12-21累计涨幅138.56%、日均换手6.05%；12-21晚风险提示：抗量子密码产品尚未规模化收入，2026前三季度相关收入百万级、占比低，目前多为小批量试点，订单规模及盈利贡献不确定。业务纯度high，业绩未兑现。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            },
+            {
+              "ts_code": "688023.SH",
+              "name": "安恒信息",
+              "tier": "elastic_20cm",
+              "board_limit": 20.0,
+              "purity": "low",
+              "note": "2026-12-22复核补入post_quantum_security（同时保留在cybersecurity_ai_safety，09:25由引擎按赛马确定主归属）：20cm网络安全/数据安全/AI安全核心；12-21 09:32封20cm涨停+20.01%报55.66元，为板块最早封板的20cm之一（财联社15:18涨停分析；财联社17:30焦点复盘）；12-21晚风险提示公告：抗量子密码收入占总收入比例较低，短期对营收利润贡献有限，股价剔除大盘/板块因素波动较大、可能存在情绪过热（上海证券报，同花顺12-22 02:02:22）。purity low（网安业务直接、PQC收入占比低），角色elastic_20cm。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            }
+          ],
+          "blacklist": []
+        }
+      },
+      {
+        "event": {
+          "theme_id": "innovative_drug_bd_pricing",
+          "catalyst_level": "A",
+          "pub_time": "2026-12-21T18:22:21",
+          "decision_time": "2026-12-22T09:25:00",
+          "summary": "国家医保局12-21晚间发布《关于建立创新药等新上市药品首发价格形成机制 分类优化平台挂网服务的通知》：除麻醉药品和第一类精神药品外，新上市药品实行市场调节价，企业按药学基础、临床需求、循证证据三维度自评，高水平创新药可获3-6年首发价格稳定期，经自评符合条件实行“一省办理、全国通行”，2027-01-01起实施（财联社12-21 18:22:21、21:50解读；新华社12-22 07:01）。同晚两笔大额License-out：众生药业20:46公告控股子公司众生睿创将多肽类GLP-1/GIP双受体激动剂RAY1225除大中华区外全球权益授权AbbVie，首付款1.5亿美元、里程碑最高20.5亿美元、潜在总额最高22亿美元；信立泰20:23公告拟将SAL0117全球权益授权cAMPfield，首付款及近期里程碑4500万美元、潜在总额最高约8.25亿美元（SAL0117处临床前，拟2027年启动I期）。12-22 08:00财联社早间新闻精选、08:14/08:28财联社解读、08:55财联社盘前题材挖掘继续强化。定级A：政策机制改革+大额对外授权落地，属可核验产业增量；未核到新增医保支付或采购订单，BD里程碑与特许权使用费需按后续进展确认，不给S。T-1（12-21）众生药业+9.98%涨停报22.26元（主力净流入2.39亿元），信立泰+0.87%、恒瑞医药-0.94%、百利天恒-0.42%、科伦药业-0.68%、荣昌生物+0.60%。"
+        },
+        "theme_meta": {
+          "name": "创新药出海BD与首发定价机制",
+          "keywords": [
+            "创新药",
+            "对外授权",
+            "License-out",
+            "BD出海",
+            "首发价格机制",
+            "首发价格稳定期",
+            "GLP-1/GIP",
+            "ADC"
+          ],
+          "members": [
+            {
+              "ts_code": "002317.SZ",
+              "name": "众生药业",
+              "tier": "leader_10cm",
+              "board_limit": 10.0,
+              "purity": "high",
+              "note": "2026-12-22新建池：10cm创新药出海BD核心。12-21盘后20:46公告：控股子公司广东众生睿创与AbbVie于12-19签署《许可协议》，授权AbbVie在除大中华区外全球范围独家开发、生产及商业化多肽类GLP-1/GIP双受体激动剂RAY1225；首付款1.50亿美元，最高合计20.50亿美元开发/注册/商业化里程碑，并按净销售额收取最高双位数百分比分级特许权使用费，潜在总额最高22亿美元（财联社20:46；上证报12-22）。RAY1225半衰期约10天、支持每两周给药并有望每月维持给药；中国肥胖/超重III期REBUILDING-2已获顶线数据，第52周各Q2W剂量组呈剂量依赖性体重下降。T-1（12-21）已涨停+9.98%报22.26元，换手5.46%、成交9.14亿元，主力净流入2.39亿元（证券之星16:47）。风险：首付款/里程碑按协议条件确认，里程碑与销售提成存在不确定性；公司称此为创新药管线首次海外对外许可。纯度high（直接BD受益），情绪龙头定位。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            },
+            {
+              "ts_code": "002294.SZ",
+              "name": "信立泰",
+              "tier": "leader_10cm",
+              "board_limit": 10.0,
+              "purity": "medium",
+              "note": "2026-12-22新建池：10cm创新药BD直接受益。12-21晚间公告拟与cAMPfield Therapeutics签订独家授权许可协议，将自研在研项目SAL0117全球（含中国）开发、生产、注册及商业化独家权利授予对方；有机会获得首付款、近期里程碑款、研发及商业里程碑款合计最高约8.25亿美元（约55亿元），其中首付款及近期里程碑款4500万美元（约3.02亿元），并按年度净销售额收取分级特许权使用费（证券时报20:23；中国证券报21:16）。SAL0117为靶向α4β7整合素的口服选择性抑制剂，初始开发方向炎症性肠病（溃疡性结肠炎、克罗恩病），目前处临床前研究，公司预计2027年启动临床I期。T-1（12-21）收26.69元 +0.87%，总市值约298亿元，换手0.51%。风险：项目早期、里程碑达成不确定；交易对手cAMPfield为2026年新设美国生物药企。纯度medium（直接BD但临床前），10cm事件龙头定位。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            },
+            {
+              "ts_code": "600276.SH",
+              "name": "恒瑞医药",
+              "tier": "capacity_core",
+              "board_limit": 10.0,
+              "purity": "high",
+              "note": "2026-12-22新建池：10cm创新药龙头/容量中军。公司2026年前三季度营收244.09亿元(+5.26%)、归母净利69.23亿元(+20.38%)，创新药销售收入138.71亿元(+17.05%)（公司投资者关系回复，证券时报12-21 20:27页面）；“双艾”组合重新递交的上市申请已获FDA受理（公司披露）。国家医保局新药首发价格机制支持高水平创新药首发价格3-6年稳定期，公司作为创新药营收规模领先的龙头直接处于政策受益方向，但未核到针对公司的具体新增订单或支付增量。T-1（12-21）收45.17元 -0.94%，总市值约2998亿元，换手0.73%、成交21.13亿元。纯度high，容量中军定位。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            },
+            {
+              "ts_code": "688506.SH",
+              "name": "百利天恒",
+              "tier": "elastic_20cm",
+              "board_limit": 20.0,
+              "purity": "high",
+              "note": "2026-12-22新建池：20cm创新药出海BD兑现型龙头。核心产品BL-B01D1（iza-bren/伦康依隆妥单抗）为EGFR×HER3双特异性ADC；2023-12与BMS签署独家许可与合作协议，首付款8亿美元、近期或有付款最高5亿美元、开发/注册/销售里程碑最高71亿美元，潜在总额最高84亿美元（证券时报2025-11-30；证券日报2026-11-19）。2024年已收首付款8亿美元，2025年收首笔2.5亿美元里程碑，2026年11月再收第二笔2.5亿美元里程碑，累计已获13亿美元付款（证券日报2026-11-19）。财联社12-22 08:28主题库称其注射用伦康依隆妥单抗为全球首个获批上市的双抗ADC药物，已进入基本医保目录（媒体整理，具体以公告为准）。T-1（12-21）收240.43元 -0.42%，总市值约992.7亿元，换手0.27%、成交2.68亿元。风险：高价高波动、里程碑收入阶段性、管线临床失败风险。纯度high，20cm弹性先锋。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            },
+            {
+              "ts_code": "002422.SZ",
+              "name": "科伦药业",
+              "tier": "capacity_core",
+              "board_limit": 10.0,
+              "purity": "medium",
+              "note": "2026-12-22新建池：10cm创新药/ADC容量中军。控股子公司科伦博泰核心产品芦康沙妥珠单抗（sac-TMT，TROP2 ADC，佳泰莱）2022年5月授予默沙东在大中华区以外权益；公司2026-12-11公告称sac-TMT对比化疗用于PD-L1 CPS<10或既往早期阶段接受过PD-1/PD-L1抑制剂治疗的不可切除复发或转移性三阴性乳腺癌一线治疗III期OptiTROP-Breast03取得阳性结果，为sac-TMT首个一线TNBC阳性III期注册研究（公司公告，同花顺2026-12-11）。2026-11-30中财网报道其海外胃癌III期OS达终点，强化与默沙东合作商业确定性。T-1（12-21）收43.78元 -0.68%。风险：创新药收入并非公司全部收入（传统输液/原料药/仿制药仍占较大体量），sac-TMT海外分成与里程碑确认节奏不确定。纯度medium（通过控股子公司科伦博泰映射），容量中军定位。",
+              "last_verified_at": "2026-12-22",
+              "active": true
+            }
+          ],
+          "blacklist": []
+        }
+      }
+    ],
+    "macro_sentiment_quantile": 0.55,
+    "config": {},
+    "histories": {
+      "600879.SH": {
+        "ts_code": "600879.SH",
+        "limit_up_days_ago": [
+          10,
+          111,
+          220,
+          229,
+          230,
+          231,
+          233,
+          235,
+          239,
+          246,
+          247
+        ],
+        "max_streak_250d": 3,
+        "days_since_spike_peak": 8,
+        "drawdown_from_peak": 0.0539,
+        "cum_turnover_since_peak": 0.1895,
+        "max_drawdown_since_peak": 0.099,
+        "peak_price": 12.43,
+        "prev_close": 11.76
+      },
+      "605123.SH": {
+        "ts_code": "605123.SH",
+        "limit_up_days_ago": [
+          149,
+          158,
+          213,
+          231,
+          237,
+          239,
+          248
+        ],
+        "max_streak_250d": 1,
+        "days_since_spike_peak": 228,
+        "drawdown_from_peak": 0.4947,
+        "cum_turnover_since_peak": 6.5029,
+        "max_drawdown_since_peak": 0.56,
+        "peak_price": 130.91,
+        "prev_close": 66.15
+      },
+      "300900.SZ": {
+        "ts_code": "300900.SZ",
+        "limit_up_days_ago": [
+          180,
+          239
+        ],
+        "max_streak_250d": 1,
+        "days_since_spike_peak": 165,
+        "drawdown_from_peak": 0.6533,
+        "cum_turnover_since_peak": 14.0785,
+        "max_drawdown_since_peak": 0.7104,
+        "peak_price": 52.0,
+        "prev_close": 18.03
+      },
+      "688102.SH": {
+        "ts_code": "688102.SH",
+        "limit_up_days_ago": [],
+        "max_streak_250d": 0,
+        "days_since_spike_peak": 228,
+        "drawdown_from_peak": 0.5761,
+        "cum_turnover_since_peak": 6.1369,
+        "max_drawdown_since_peak": 0.6329,
+        "peak_price": 56.17,
+        "prev_close": 23.81
+      },
+      "301005.SZ": {
+        "ts_code": "301005.SZ",
+        "limit_up_days_ago": [
+          239,
+          240,
+          248
+        ],
+        "max_streak_250d": 2,
+        "days_since_spike_peak": 222,
+        "drawdown_from_peak": 0.8059,
+        "cum_turnover_since_peak": 13.9944,
+        "max_drawdown_since_peak": 0.838,
+        "peak_price": 228.49,
+        "prev_close": 44.36
+      },
+      "002583.SZ": {
+        "ts_code": "002583.SZ",
+        "limit_up_days_ago": [
+          1,
+          2,
+          3,
+          133,
+          239
+        ],
+        "max_streak_250d": 3,
+        "days_since_spike_peak": 0,
+        "drawdown_from_peak": 0.0,
+        "cum_turnover_since_peak": 0.0128,
+        "max_drawdown_since_peak": 0.0,
+        "peak_price": 11.28,
+        "prev_close": 11.28
+      },
+      "603232.SH": {
+        "ts_code": "603232.SH",
+        "limit_up_days_ago": [
+          1,
+          11,
+          12,
+          13,
+          14,
+          16,
+          51,
+          52,
+          61,
+          88,
+          99,
+          139,
+          145,
+          201,
+          229
+        ],
+        "max_streak_250d": 4,
+        "days_since_spike_peak": 6,
+        "drawdown_from_peak": 0.0673,
+        "cum_turnover_since_peak": 1.5032,
+        "max_drawdown_since_peak": 0.2898,
+        "peak_price": 24.67,
+        "prev_close": 23.01
+      },
+      "002268.SZ": {
+        "ts_code": "002268.SZ",
+        "limit_up_days_ago": [
+          3,
+          9,
+          10,
+          11,
+          12,
+          13,
+          16,
+          118,
+          229,
+          238
+        ],
+        "max_streak_250d": 5,
+        "days_since_spike_peak": 0,
+        "drawdown_from_peak": 0.0224,
+        "cum_turnover_since_peak": 0.2676,
+        "max_drawdown_since_peak": 0.1048,
+        "peak_price": 30.33,
+        "prev_close": 29.65
+      },
+      "688489.SH": {
+        "ts_code": "688489.SH",
+        "limit_up_days_ago": [
+          1,
+          12,
+          13,
+          16
+        ],
+        "max_streak_250d": 2,
+        "days_since_spike_peak": 0,
+        "drawdown_from_peak": 0.0,
+        "cum_turnover_since_peak": 0.051,
+        "max_drawdown_since_peak": 0.0756,
+        "peak_price": 55.8,
+        "prev_close": 55.8
+      },
+      "688023.SH": {
+        "ts_code": "688023.SH",
+        "limit_up_days_ago": [
+          1
+        ],
+        "max_streak_250d": 1,
+        "days_since_spike_peak": 0,
+        "drawdown_from_peak": 0.0,
+        "cum_turnover_since_peak": 0.0723,
+        "max_drawdown_since_peak": 0.1452,
+        "peak_price": 55.66,
+        "prev_close": 55.66
+      },
+      "002317.SZ": {
+        "ts_code": "002317.SZ",
+        "limit_up_days_ago": [
+          1,
+          34,
+          52,
+          111,
+          120,
+          126,
+          155,
+          156,
+          234
+        ],
+        "max_streak_250d": 2,
+        "days_since_spike_peak": 0,
+        "drawdown_from_peak": 0.0,
+        "cum_turnover_since_peak": 0.0546,
+        "max_drawdown_since_peak": 0.0876,
+        "peak_price": 22.26,
+        "prev_close": 22.26
+      },
+      "002294.SZ": {
+        "ts_code": "002294.SZ",
+        "limit_up_days_ago": [
+          116,
+          181,
+          194
+        ],
+        "max_streak_250d": 1,
+        "days_since_spike_peak": 176,
+        "drawdown_from_peak": 0.624,
+        "cum_turnover_since_peak": 3.1209,
+        "max_drawdown_since_peak": 0.6492,
+        "peak_price": 70.99,
+        "prev_close": 26.69
+      },
+      "600276.SH": {
+        "ts_code": "600276.SH",
+        "limit_up_days_ago": [],
+        "max_streak_250d": 0,
+        "days_since_spike_peak": 227,
+        "drawdown_from_peak": 0.3138,
+        "cum_turnover_since_peak": 2.5024,
+        "max_drawdown_since_peak": 0.3637,
+        "peak_price": 65.83,
+        "prev_close": 45.17
+      },
+      "688506.SH": {
+        "ts_code": "688506.SH",
+        "limit_up_days_ago": [],
+        "max_streak_250d": 0,
+        "days_since_spike_peak": 249,
+        "drawdown_from_peak": 0.3517,
+        "cum_turnover_since_peak": 1.2525,
+        "max_drawdown_since_peak": 0.4605,
+        "peak_price": 370.88,
+        "prev_close": 240.43
+      },
+      "002422.SZ": {
+        "ts_code": "002422.SZ",
+        "limit_up_days_ago": [
+          120
+        ],
+        "max_streak_250d": 1,
+        "days_since_spike_peak": 114,
+        "drawdown_from_peak": 0.1705,
+        "cum_turnover_since_peak": 2.2277,
+        "max_drawdown_since_peak": 0.3022,
+        "peak_price": 52.78,
+        "prev_close": 43.78
+      }
+    },
+    "market_context": {
+      "600879.SH": {
+        "ts_code": "600879.SH",
+        "trade_date": "20261221",
+        "prev_close": 11.76,
+        "prev_day_amt": 87332.217,
+        "median_amt_20d": 92961.37,
+        "ref_day_amt": 87332.217,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20261209",
+        "peak_price": 12.43,
+        "turnover_window_days": 9,
+        "peak_scope": "recent_60d_limit_up_wave",
+        "wave_start_days_ago": 10,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      },
+      "605123.SH": {
+        "ts_code": "605123.SH",
+        "trade_date": "20261221",
+        "prev_close": 66.15,
+        "prev_day_amt": 7376.019,
+        "median_amt_20d": 10085.3776,
+        "ref_day_amt": 7376.019,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20260112",
+        "peak_price": 130.91,
+        "turnover_window_days": 229,
+        "peak_scope": "250d_fallback",
+        "wave_start_days_ago": null,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      },
+      "300900.SZ": {
+        "ts_code": "300900.SZ",
+        "trade_date": "20261221",
+        "prev_close": 18.03,
+        "prev_day_amt": 31096.0067,
+        "median_amt_20d": 28409.3274,
+        "ref_day_amt": 31096.0067,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20260420",
+        "peak_price": 52.0,
+        "turnover_window_days": 166,
+        "peak_scope": "250d_fallback",
+        "wave_start_days_ago": null,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      },
+      "688102.SH": {
+        "ts_code": "688102.SH",
+        "trade_date": "20261221",
+        "prev_close": 23.81,
+        "prev_day_amt": 20975.7692,
+        "median_amt_20d": 27125.0569,
+        "ref_day_amt": 20975.7692,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20260112",
+        "peak_price": 56.17,
+        "turnover_window_days": 229,
+        "peak_scope": "250d_fallback",
+        "wave_start_days_ago": null,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      },
+      "301005.SZ": {
+        "ts_code": "301005.SZ",
+        "trade_date": "20261221",
+        "prev_close": 44.36,
+        "prev_day_amt": 32744.6111,
+        "median_amt_20d": 31031.7575,
+        "ref_day_amt": 32744.6111,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20260120",
+        "peak_price": 228.49,
+        "turnover_window_days": 223,
+        "peak_scope": "250d_fallback",
+        "wave_start_days_ago": null,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      },
+      "002583.SZ": {
+        "ts_code": "002583.SZ",
+        "trade_date": "20261221",
+        "prev_close": 11.28,
+        "prev_day_amt": 18533.5138,
+        "median_amt_20d": 37655.4465,
+        "ref_day_amt": 18827.7232,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20261221",
+        "peak_price": 11.28,
+        "turnover_window_days": 1,
+        "peak_scope": "recent_60d_limit_up_wave",
+        "wave_start_days_ago": 3,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      },
+      "603232.SH": {
+        "ts_code": "603232.SH",
+        "trade_date": "20261221",
+        "prev_close": 23.01,
+        "prev_day_amt": 48072.5072,
+        "median_amt_20d": 46469.5834,
+        "ref_day_amt": 48072.5072,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20261211",
+        "peak_price": 24.67,
+        "turnover_window_days": 7,
+        "peak_scope": "recent_60d_limit_up_wave",
+        "wave_start_days_ago": 16,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      },
+      "002268.SZ": {
+        "ts_code": "002268.SZ",
+        "trade_date": "20261221",
+        "prev_close": 29.65,
+        "prev_day_amt": 658913.7651,
+        "median_amt_20d": 305800.5044,
+        "ref_day_amt": 550440.9079,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20261221",
+        "peak_price": 30.33,
+        "turnover_window_days": 1,
+        "peak_scope": "recent_60d_limit_up_wave",
+        "wave_start_days_ago": 16,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      },
+      "688489.SH": {
+        "ts_code": "688489.SH",
+        "trade_date": "20261221",
+        "prev_close": 55.8,
+        "prev_day_amt": 46992.2832,
+        "median_amt_20d": 71024.1393,
+        "ref_day_amt": 46992.2832,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20261221",
+        "peak_price": 55.8,
+        "turnover_window_days": 1,
+        "peak_scope": "recent_60d_limit_up_wave",
+        "wave_start_days_ago": 1,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      },
+      "688023.SH": {
+        "ts_code": "688023.SH",
+        "trade_date": "20261221",
+        "prev_close": 55.66,
+        "prev_day_amt": 40118.2191,
+        "median_amt_20d": 32702.495,
+        "ref_day_amt": 40118.2191,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20261221",
+        "peak_price": 55.66,
+        "turnover_window_days": 1,
+        "peak_scope": "recent_60d_limit_up_wave",
+        "wave_start_days_ago": 1,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      },
+      "002317.SZ": {
+        "ts_code": "002317.SZ",
+        "trade_date": "20261221",
+        "prev_close": 22.26,
+        "prev_day_amt": 91411.316,
+        "median_amt_20d": 46538.8164,
+        "ref_day_amt": 83769.8696,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20261221",
+        "peak_price": 22.26,
+        "turnover_window_days": 1,
+        "peak_scope": "recent_60d_limit_up_wave",
+        "wave_start_days_ago": 1,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      },
+      "002294.SZ": {
+        "ts_code": "002294.SZ",
+        "trade_date": "20261221",
+        "prev_close": 26.69,
+        "prev_day_amt": 14956.6272,
+        "median_amt_20d": 20574.6649,
+        "ref_day_amt": 14956.6272,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20260402",
+        "peak_price": 70.99,
+        "turnover_window_days": 177,
+        "peak_scope": "250d_fallback",
+        "wave_start_days_ago": null,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      },
+      "600276.SH": {
+        "ts_code": "600276.SH",
+        "trade_date": "20261221",
+        "prev_close": 45.17,
+        "prev_day_amt": 211265.9197,
+        "median_amt_20d": 188855.0737,
+        "ref_day_amt": 211265.9197,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20260113",
+        "peak_price": 65.83,
+        "turnover_window_days": 228,
+        "peak_scope": "250d_fallback",
+        "wave_start_days_ago": null,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      },
+      "688506.SH": {
+        "ts_code": "688506.SH",
+        "trade_date": "20261221",
+        "prev_close": 240.43,
+        "prev_day_amt": 26839.9232,
+        "median_amt_20d": 36812.3832,
+        "ref_day_amt": 26839.9232,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20251210",
+        "peak_price": 370.88,
+        "turnover_window_days": 250,
+        "peak_scope": "250d_fallback",
+        "wave_start_days_ago": null,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      },
+      "002422.SZ": {
+        "ts_code": "002422.SZ",
+        "trade_date": "20261221",
+        "prev_close": 43.78,
+        "prev_day_amt": 33755.6728,
+        "median_amt_20d": 51947.0739,
+        "ref_day_amt": 33755.6728,
+        "window_start": "20251210",
+        "window_end": "20261221",
+        "window_trading_days": 250,
+        "peak_date": "20260706",
+        "peak_price": 52.78,
+        "turnover_window_days": 115,
+        "peak_scope": "250d_fallback",
+        "wave_start_days_ago": null,
+        "sources": [
+          "tushare.daily",
+          "tushare.daily_basic"
+        ]
+      }
+    },
+    "held_positions": [],
+    "sources": {
+      "plan": {
+        "path": "/Users/zj/Coding/advisor/output/research-hub/plans/2026-12-22.json",
+        "declared_sources": [
+          {
+            "publisher": "央视新闻客户端（央广网）",
+            "title": "美“星舰”V3版新型助推器首次被发射塔捕获回收",
+            "url": "https://news.cnr.cn/sq/20261222/t20261222_527911891.shtml",
+            "published_at": "2026-12-22T08:26:30+08:00",
+            "role": "commercial_space_reuse主event原文；pub_time取页面时间"
+          },
+          {
+            "publisher": "新华社（网易转载）",
+            "title": "美“星舰”再次尝试发射塔捕获回收助推器和飞船",
+            "url": "https://www.163.com/dy/article/LENS05EV05346RC6.html",
+            "published_at": "2026-12-22T05:20:08+08:00",
+            "role": "星舰试飞/捕获尝试中文快讯交叉核验"
+          },
+          {
+            "publisher": "央视新闻（国际在线）",
+            "title": "美“星舰”再次尝试发射塔捕获回收助推器和飞船",
+            "url": "http://news.cri.cn/20261222/31b6e5ed-3cd2-491c-a7a1-e5ea26ccb2b4.html",
+            "published_at": "2026-12-22T06:08:18+08:00",
+            "role": "星舰试飞/捕获尝试交叉核验"
+          },
+          {
+            "publisher": "财联社（网易转载）",
+            "title": "美股收盘：圣诞周迎来开门红 标普四连涨收复12月失地 芯片股逆势走弱",
+            "url": "https://www.163.com/dy/article/LENV1S1H05198CJN.html",
+            "published_at": "2026-12-22T06:13:30+08:00",
+            "role": "隔夜风险偏好：标普+0.66%、纳指+0.52%、道指+0.45%、费半-0.67%；macro_sentiment_quantile维持0.55"
+          },
+          {
+            "publisher": "财联社",
+            "title": "12月21日涨停分析",
+            "url": "https://finance.eastmoney.com/a/202612213960189171.html",
+            "published_at": "2026-12-21T15:18:00+08:00",
+            "role": "T-1全市场86股涨停；网络安全/量子科技涨停结构：海能达3天3板、太极股份3天3板、天融信4天2板、安恒信息/三未信安20cm首板、格尔软件/三六零/启明星辰等首板"
+          },
+          {
+            "publisher": "财联社",
+            "title": "12月21日连板股分析：连板股晋级率60% 国光电器走出10天6板",
+            "url": "https://finance.eastmoney.com/a/202612213960229980.html",
+            "published_at": "2026-12-21T15:55:00+08:00",
+            "role": "T-1连板结构：海能达一字晋级3连板、三未信安20cm涨停、吉大正元/格尔软件反抽涨停、电科网安创阶段新高"
+          },
+          {
+            "publisher": "财联社（网易转载）",
+            "title": "焦点复盘：双创指数再现两极分化，全市场近150股涨超10%，AI应用端掀大面积涨停",
+            "url": "https://www.163.com/dy/article/LEMJC8VK05198CJN.html",
+            "published_at": "2026-12-21T17:30:14+08:00",
+            "role": "T-1软件服务/网络安全/华为算力/量子科技领涨；安恒信息、拓尔思、亚信集团等20cm涨停；创新药/机器人同步活跃"
+          },
+          {
+            "publisher": "财联社",
+            "title": "德银调查：网络安全威胁成2027年全球市场首要风险",
+            "url": "https://www.cls.cn/detail/2567791",
+            "published_at": "2026-12-21T16:12:53+08:00",
+            "role": "网络安全/PQC窗口内催化：55.2%受访者列重大网络攻击为首要风险之一，上年同期7%"
+          },
+          {
+            "publisher": "中国经营报（网易转载）",
+            "title": "香港金管局成立量子金融专家小组 中银香港、蚂蚁集团、中国电信等加入",
+            "url": "https://www.163.com/dy/article/LEMRT58H05199NHJ.html",
+            "published_at": "2026-12-21T19:59:15+08:00",
+            "role": "post_quantum_security主event：HKMA量子金融专家小组，PQC过渡方案制订及试行等三范畴"
+          },
+          {
+            "publisher": "每日经济新闻（网易转载）",
+            "title": "多家券商疑遭黑客入侵！香港证监会紧急发函；微软重磅官宣抗量子迁移提前两年；中国香港金管局宣布成立量子金融专家小组",
+            "url": "https://www.163.com/dy/article/LEO5LJDN0512B07B.html",
+            "published_at": "2026-12-22T08:09:08+08:00",
+            "role": "盘前早报：香港证监会12-21连发三份网络安全通函、HKMA量子金融专家小组、CrowdStrike称AI辅助网络入侵11月较7月增91倍"
+          },
+          {
+            "publisher": "同花顺（上海证券报·中国证券网）",
+            "title": "多家公司，回应抗量子密码业务",
+            "url": "http://stock.10jqka.com.cn/20261222/c683114762.shtml",
+            "published_at": "2026-12-22T02:02:22+08:00",
+            "role": "排雷：三未信安/格尔软件/安恒信息/亚信集团/山石网科/电科网安12-21晚公告，抗量子业务试点或推广期、收入百万级/占比低/尚无收入"
+          },
+          {
+            "publisher": "证券时报（网易转载）",
+            "title": "盛邦安全龙虎榜数据（12月21日）",
+            "url": "https://www.163.com/dy/article/LEN0864P053469RG.html",
+            "published_at": "2026-12-21T21:15:11+08:00",
+            "role": "T-1盛邦安全收34.03元+14.31%、换手43.73%、成交7.00亿元、主力净流入6260.71万元"
+          },
+          {
+            "publisher": "财联社（网易转载）",
+            "title": "我国建立新药首发价格形成机制 新规将于明年1月1日起实施",
+            "url": "https://www.163.com/dy/article/LEMMBMU305198CJN.html",
+            "published_at": "2026-12-21T18:22:21+08:00",
+            "role": "innovative_drug_bd_pricing主event原文：国家医保局通知，新上市药品市场调节价+企业自评+分类支持"
+          },
+          {
+            "publisher": "财联社",
+            "title": "最高6年价格稳定期！创新药首发定价机制迎来重大调整",
+            "url": "https://api3.cls.cn/share/article/2568185",
+            "published_at": "2026-12-21T21:50:00+08:00",
+            "role": "政策细节：高水平创新药3-6年首发价格稳定期、集中受理、多方评议、动态调整"
+          },
+          {
+            "publisher": "财联社",
+            "title": "创新药首发定价机制重大调整 行业有望迎内需修复+出海加速共振",
+            "url": "https://api3.cls.cn/share/article/2568342",
+            "published_at": "2026-12-22T08:14:00+08:00",
+            "role": "08:14盘前解读：政策落地+出海BD共振；提及百利天恒伦康依隆妥单抗已入基本医保目录（财联社主题库）"
+          },
+          {
+            "publisher": "新华社（重庆市政府网转载）",
+            "title": "新上市药品按创新度定价 重庆等10地成为新药首发受理单位",
+            "url": "https://wap.cq.gov.cn/ywdt/jrcq/202612/t20261222_16806775.html",
+            "published_at": "2026-12-22T07:01:00+08:00",
+            "role": "权威政策细节：企业自评、首发价格稳定期3至6年、“一省办理、全国通行”"
+          },
+          {
+            "publisher": "证券时报（网易转载）",
+            "title": "最高55亿元！002294，拟与美药企签署授权协议",
+            "url": "https://www.163.com/dy/article/LEMT8TL4053469RG.html",
+            "published_at": "2026-12-21T20:23:09+08:00",
+            "role": "信立泰BD公告：SAL0117全球权益授权cAMPfield，潜在总额最高约8.25亿美元，首付款及近期里程碑4500万美元；项目处临床前"
+          },
+          {
+            "publisher": "中国证券报（东方财富转载）",
+            "title": "信立泰拟授权SAL0117全球权益，交易潜在总金额最高约8.25亿美元",
+            "url": "https://finance.eastmoney.com/a/202612213960512079.html",
+            "published_at": "2026-12-21T21:16:00+08:00",
+            "role": "信立泰BD细节与交易对手/临床阶段风险交叉核验"
+          },
+          {
+            "publisher": "财联社（网易转载）",
+            "title": "众生药业：控股子公司授予AbbVie多肽类GLP-1/GIP双受体激动剂在除大中华区外全球独家权利 可获最高22亿美元首付款和里程碑付款",
+            "url": "https://www.163.com/dy/article/LEMUIRGF05198CJN.html",
+            "published_at": "2026-12-21T20:46:04+08:00",
+            "role": "众生药业BD公告：RAY1225授权AbbVie，首付款1.5亿美元、里程碑最高20.5亿美元、分级特许权使用费"
+          },
+          {
+            "publisher": "证券之星",
+            "title": "12月21日众生药业涨9.98%，兴全趋势LOF基金重仓该股",
+            "url": "https://wap.stockstar.com/detail/RB2026122100021977",
+            "published_at": "2026-12-21T16:47:46+08:00",
+            "role": "T-1众生药业收22.26元+9.98%涨停、换手5.46%、成交9.14亿元、主力净流入2.39亿元"
+          },
+          {
+            "publisher": "财联社（腾讯新闻转载）",
+            "title": "财联社12月22日早间新闻精选",
+            "url": "https://news.qq.com/rain/a/20261222A051IZ00",
+            "published_at": "2026-12-22T08:11:00+08:00",
+            "role": "08:00早间精选（腾讯转载08:11）：创新药首发定价机制、众生药业/信立泰BD、美国众议院芯片出口管制法案、Omdia预计明年DRAM均价涨逾40%、环球晶2027产能售罄并涨价"
+          },
+          {
+            "publisher": "财联社（九方智投转载）",
+            "title": "盘前题材挖掘",
+            "url": "https://www.9fzt.com/common/6d8060a909bb2ec04ee79d47b3e88d01.html",
+            "published_at": "2026-12-22T08:55:00+08:00",
+            "role": "08:55盘前题材挖掘：大米价格飙升超九成、创新药首发定价机制、AI PC渗透率逆势提升；仅创新药有政策+公告双证据入池"
+          },
+          {
+            "publisher": "财联社",
+            "title": "九点特供：DeepSeek将首次向普通用户收费；亚马逊再签20年核电大单；美股汽车股普涨",
+            "url": "https://api3.cls.cn/share/article/2568239",
+            "published_at": "2026-12-22T08:20:00+08:00",
+            "role": "08:20特供：DeepSeek收费/AI应用、海外核电、汽车方向；仅作候选背景，未核到A股订单故不入池"
+          },
+          {
+            "publisher": "智通财经（金融界）",
+            "title": "中泰证券：主线回归海外映射",
+            "url": "https://finance.jrj.com.cn/2026/12/22072759595374.shtml",
+            "published_at": "2026-12-22T07:27:51+08:00",
+            "role": "07:27券商晨报：海外算力链和机器人两大产业主线、市场情绪可能触底；仅券商观点，无新增订单，未换血机器人池"
+          },
+          {
+            "publisher": "证券时报（网易转载）",
+            "title": "12月21日20只股盘后交易额超500万元",
+            "url": "https://www.163.com/dy/article/LEMGTHE3053469RG.html",
+            "published_at": "2026-12-21T16:47:14+08:00",
+            "role": "T-1收盘数据核验：电科网安收29.65元+7.54%"
+          }
+        ],
+        "note": "event/theme/pool 属盘前冻结输入；历史价量换手由 Python 从公开数据源补齐"
+      },
+      "history": {
+        "provider": "tushare",
+        "apis": [
+          "trade_cal",
+          "daily",
+          "daily_basic"
+        ],
+        "window_start": "2025-06-30",
+        "window_end": "2026-12-22",
+        "point_in_time": "仅使用 2026-12-22 之前已收盘的数据；T-1 为窗口内最后交易日",
+        "units": {
+          "prev_day_amt": "万元（daily.amount 千元 / 10）",
+          "cum_turnover_since_peak": "倍（daily_basic.turnover_rate 百分数累加 / 100）"
+        },
+        "lot_rule": "pct_chg >= board_limit - 0.5 判涨停（主板 9.5%，科创/创业 19.5%）"
+      }
+    }
+  },
+  "payload_sha256": "6737ff946a977c9ecae6fdb86bbd064b34d757ea373977c55f2c50dcd2c5e61a"
+}

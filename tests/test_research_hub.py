@@ -166,6 +166,36 @@ class TestResearchHubReplay(unittest.TestCase):
         ):
             resolve_or_synthesize_plan(empty, "2026-12-21")
 
+    def test_20261222_resistance_trap_and_core_veto_block_old_leader(self) -> None:
+        stage1 = json.loads(Path("src/research-hub/replays/2026-12-22.stage1.json").read_text(encoding="utf-8"))
+        snapshot = json.loads(Path("src/research-hub/replays/2026-12-22.snapshot.json").read_text(encoding="utf-8"))
+        payload = stage1["payload"]
+        payload["histories"]["603232.SH"].update({"max_drawdown_since_peak": 0.15, "peak_price": 24.67, "prev_close": 23.01})
+        from src.quantify.theme_catalyst.hub_runtime import evaluate_snapshot
+        evaluated = evaluate_snapshot(payload, snapshot)
+        post = next(s for s in evaluated["theme_summaries"] if s["theme_id"] == "post_quantum_security")
+        self.assertFalse(post["anchor_confirmed"])
+        self.assertNotIn("603232.SH", [p["ts_code"] for p in evaluated["picks"]])
+        self.assertIn("容量中军竞价水下负反馈", post["reason"])
+
+    def test_auction_bar_has_no_prev_close_and_zero_hist_prev_close_is_safe(self) -> None:
+        from src.quantify.theme_catalyst.engine import (
+            AuctionBar,
+            EngineConfig,
+            HistoricalMemoryInput,
+            check_cooldown,
+        )
+        hist = HistoricalMemoryInput(
+            ts_code="603232.SH", peak_price=24.67, prev_close=0.0,
+            days_since_spike_peak=6, cum_turnover_since_peak=1.5,
+            max_drawdown_since_peak=0.05, drawdown_from_peak=0.05,
+        )
+        bar = AuctionBar("603232.SH", 4.30, 1000.0, 10000.0)
+        self.assertFalse(hasattr(bar, "prev_close"))
+        cooled, message = check_cooldown(hist, EngineConfig(), bar)
+        self.assertTrue(cooled)
+        self.assertEqual(message, "COOLED")
+
 
 if __name__ == "__main__":
     unittest.main()

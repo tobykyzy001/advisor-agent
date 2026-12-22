@@ -217,6 +217,8 @@ const defaults = Object.freeze({
   defaultTarget: 'new',
   tushareToken: '',
   researchHubWorkspace: '',
+  wechatNotifyEnabled: true,
+  wechatTarget: '文件传输助手',
 })
 
 function publicConfig(config = {}) {
@@ -235,6 +237,10 @@ function publicConfig(config = {}) {
     researchHubWorkspace: typeof config.researchHubWorkspace === 'string'
       ? config.researchHubWorkspace
       : '',
+    wechatNotifyEnabled: config.wechatNotifyEnabled !== false,
+    wechatTarget: typeof config.wechatTarget === 'string' && config.wechatTarget.trim()
+      ? config.wechatTarget.trim()
+      : defaults.wechatTarget,
   }
 }
 
@@ -302,6 +308,10 @@ export const Config = Schema
           + '留空回退环境变量 TUSHARE_TOKEN / 工作区 .env'),
       researchHubWorkspace: Schema.string().default('')
         .description('Research Hub 定时任务写入的工作区绝对路径；首次打开窗口会自动绑定当前工作区'),
+      wechatNotifyEnabled: Schema.boolean().default(true)
+        .description('结论通过 Computer Use 微信推送到手机'),
+      wechatTarget: Schema.string().default('文件传输助手')
+        .description('微信接收对象（默认「文件传输助手」，也可填备注名或群名）'),
     }).description('投研工具：以表单化方式调用投顾技能（个股估值等）')
   : null
 
@@ -959,7 +969,23 @@ export function createResearchHubScheduledSessionHandler(settings, scheduler, lo
         jsonResponse(res, 200, { ok: true, dispatch })
         return
       }
-      throw new Error('scheduled-session action 仅支持 claim / report')
+      if (body.action === 'release') {
+        if (typeof scheduler.releaseScheduledSession !== 'function') {
+          throw new Error('调度器不支持 release')
+        }
+        const result = await scheduler.releaseScheduledSession(workspaceRoot, {
+          stage: body.stage || null,
+          tradeDate: body.tradeDate || null,
+        })
+        jsonResponse(res, 200, {
+          ...result,
+          ok: true,
+          task: scheduler.getPendingSessionTask(workspaceRoot),
+          dryRunPolicy: 'scheduled_tasks_always_formal',
+        })
+        return
+      }
+      throw new Error('scheduled-session action 仅支持 claim / report / release')
     } catch (error) {
       logger.warn?.(`[research-hub] scheduled-session: ${error instanceof Error ? error.message : error}`)
       jsonResponse(res, 400, { error: error instanceof Error ? error.message : String(error) })

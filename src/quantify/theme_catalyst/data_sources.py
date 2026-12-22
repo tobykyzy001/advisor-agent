@@ -268,6 +268,17 @@ def build_memory_input(
         if price >= peak_price:
             peak_price = price
             peak_index = index
+    trough_price = peak_price
+    for day in window[peak_index:]:
+        row = daily_by_date.get(day)
+        if not row:
+            continue
+        low = _to_float(row.get("low"))
+        close = _to_float(row.get("close"))
+        candidate = low if low is not None else close
+        if candidate is not None and candidate > 0:
+            trough_price = min(trough_price, candidate)
+    max_drawdown_since_peak = max(0.0, 1.0 - trough_price / peak_price) if peak_price > 0 else 0.0
 
     last_row = daily_by_date[last_date]
     last_close = _to_float(last_row.get("close"))
@@ -318,6 +329,9 @@ def build_memory_input(
             "days_since_spike_peak": len(window) - 1 - peak_index,
             "drawdown_from_peak": round(drawdown_from_peak, 4),
             "cum_turnover_since_peak": round(cum_turnover_pct / 100.0, 4),
+            "max_drawdown_since_peak": round(max_drawdown_since_peak, 4),
+            "peak_price": round(peak_price, 4),
+            "prev_close": round(last_close, 4),
         },
         "market_context": {
             "ts_code": ts_code,

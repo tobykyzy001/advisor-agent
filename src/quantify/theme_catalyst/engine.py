@@ -14,6 +14,7 @@ class EngineConfig:
     min_turnover_digestion: float = 1.80         # 见顶后累计换手率要求（如 1.8 = 180% 累计换手消化套牢盘）
     macro_freeze_quantile: float = 0.20          # 市场情绪冰点门控阈值（配合 sentiment.py）
     anchor_lock_ratio_min: float = 1.50          # 10cm一字板锚点最低封单占流通市值比 (%)
+    anchor_lock_max_robust_auc_ratio: float = 0.30  # 弱封单/回补一字板最大稳健竞价量比（防爆量漏单）
     anchor_high_open_min: float = 4.50           # 10cm非涨停强表态最低高开幅度 (%)
     anchor_auc_prev_ratio_min: float = 0.08      # 10cm非涨停强表态竞价占昨成交最低比例
     anchor_robust_auc_ratio_min: float = 0.06    # 10cm强高开相对稳健参考成交额的最低竞价占比
@@ -33,6 +34,9 @@ class HistoricalMemoryInput:
     days_since_spike_peak: int = 999                            # 距离最近一次阶段爆炒见顶的交易日数
     drawdown_from_peak: float = 0.0                             # 较最近阶段顶部的回撤比例 (0~1)
     cum_turnover_since_peak: float = 5.0                        # 见顶以来的累计换手率倍数 (如 2.1 代表 210%)
+    max_drawdown_since_peak: float = 0.0
+    peak_price: float = 0.0
+    prev_close: float = 0.0
 
 
 @dataclass
@@ -55,6 +59,7 @@ class CatalystEvent:
     pub_time: str                # ISO 格式: "2026-12-01T08:30:00"
     decision_time: str           # 竞价决策时点: "2026-12-01T09:25:00"
     summary: str = ""
+    cooling_notice_count: int = 0
 
 
 def validate_no_lookahead(event: CatalystEvent) -> tuple[bool, str]:
@@ -81,17 +86,27 @@ def compute_memory_score(hist: HistoricalMemoryInput, cfg: EngineConfig) -> floa
     return round(1.0 - math.exp(-0.35 * raw), 4)
 
 
-def check_cooldown(hist: HistoricalMemoryInput, cfg: EngineConfig) -> tuple[bool, str]:
+def check_cooldown(hist: HistoricalMemoryInput, cfg: EngineConfig, bar: AuctionBar | None = None) -> tuple[bool, str]:
     """判断标的是否处于刚退潮的巨量套牢区（高低切核心过滤器）"""
     if (
         hist.days_since_spike_peak < cfg.min_cooldown_days
-        and hist.drawdown_from_peak >= cfg.overheated_drawdown_min
+        and max(hist.drawdown_from_peak, hist.max_drawdown_since_peak) >= cfg.overheated_drawdown_min
         and hist.cum_turnover_since_peak < cfg.min_turnover_digestion
     ):
         return (
             False,
             f"OVERHEATED(见顶仅{hist.days_since_spike_peak}日, 累计换手{hist.cum_turnover_since_peak:.2f}x不足)",
         )
+    if (
+        hist.days_since_spike_peak < cfg.min_cooldown_days
+        and hist.cum_turnover_since_peak < cfg.min_turnover_digestion
+        and hist.max_drawdown_since_peak >= 0.12
+        and bar is not None and hist.prev_close > 0 and hist.peak_price > 0
+    ):
+        open_price = hist.prev_close * (1.0 + bar.open_pct / 100.0)
+        ratio = open_price / hist.peak_price
+        if 0.92 <= ratio <= 1.01:
+            return False, f"RESISTANCE_TRAP(左肩套牢区 {ratio:.3f})"
     return True, "COOLED"
 
 
@@ -418,6 +433,7 @@ def evaluate_auction_dispatch(
     active_members = [
         m for m in theme_meta.get("members", [])
         if m["ts_code"] not in blacklisted_codes and m.get("active", True) is not False
+        and m.get("risk_flag") != "clarification_deny"
     ]
 
     # Step 4: 预计算记忆分与冷却状态
@@ -427,7 +443,7 @@ def evaluate_auction_dispatch(
         code = m["ts_code"]
         h = histories.get(code, HistoricalMemoryInput(ts_code=code))
         mem_scores[code] = compute_memory_score(h, cfg)
-        cooldown_map[code] = check_cooldown(h, cfg)
+        cooldown_map[code] = check_cooldown(h, cfg, auctions.get(code))
 
     # Step 5: 三路径锚点共识（10cm龙头 / 20cm先锋 / 梯队协同）
     confirmed_anchors: list[dict] = []
@@ -459,11 +475,17 @@ def evaluate_auction_dispatch(
         robust_ratio = _robust_auc_ratio(bar)
         tier = m.get("tier")
         if tier == "leader_10cm":
-            is_limit_locked = (bar.open_pct >= m.get("board_limit", 10.0) - 0.25) and (
+            purity_ok = m.get("purity") in {"high", "medium"}
+            strong_lock = bar.bid_lock_ratio >= cfg.anchor_lock_ratio_min * 2
+            lock_candidate = (bar.open_pct >= m.get("board_limit", 10.0) - 0.25) and (
                 bar.bid_lock_ratio >= cfg.anchor_lock_ratio_min or bar.is_backfill
             )
+            is_limit_locked = (
+                purity_ok and lock_candidate
+                and (strong_lock or robust_ratio <= cfg.anchor_lock_max_robust_auc_ratio)
+            )
             is_massive_high_open = (
-                bar.open_pct >= cfg.anchor_high_open_min
+                purity_ok and bar.open_pct >= cfg.anchor_high_open_min
                 and robust_ratio >= cfg.anchor_robust_auc_ratio_min
             )
             if is_limit_locked:
@@ -482,6 +504,7 @@ def evaluate_auction_dispatch(
         (m, auctions[m["ts_code"]])
         for m in active_members
         if m.get("tier") in {"leader_10cm", "elastic_20cm"}
+        and m.get("purity") in {"high", "medium"}
         and m["ts_code"] in auctions
         and auctions[m["ts_code"]].open_pct >= cfg.anchor_high_open_min
     ]
@@ -502,13 +525,25 @@ def evaluate_auction_dispatch(
         if has_other_strong_open or has_core_large_auction:
             add_anchor(member, bar, "tier_resonance")
 
+    capacity_bars = [
+        auctions[m["ts_code"]] for m in active_members
+        if m.get("tier") == "capacity_core" and m["ts_code"] in auctions
+    ]
+    capacity_veto = bool(capacity_bars) and all(
+        bar.open_pct <= -0.8 for bar in capacity_bars
+    ) and any(bar.auction_amt >= cfg.large_auction_amt_min for bar in capacity_bars)
+
     if not confirmed_anchors:
         diagnostics, _, diagnostic_summary = _build_candidate_diagnostics(
             active_members, auctions, mem_scores, cooldown_map, cfg, False
         )
         return {
             "action": "NO_ANCHOR_CONSENSUS",
-            "reason": "10cm前排记忆龙头竞价既无强封单也无爆量高开，资金未形成做多共识",
+            "reason": (
+                "容量中军竞价水下负反馈，谨防前排炸板补跌"
+                if capacity_veto else
+                "10cm前排记忆龙头竞价既无强封单也无爆量高开，资金未形成做多共识"
+            ),
             "anchors": [],
             "picks": [],
             "candidate_diagnostics": diagnostics,
@@ -538,6 +573,15 @@ def evaluate_auction_dispatch(
         cooled, cool_msg = cooldown_map[code]
         if not cooled:
             skipped_log.append({"ts_code": code, "reason": cool_msg})
+            continue
+        hist = histories.get(code, HistoricalMemoryInput(ts_code=code))
+        if (
+            m.get("risk_flag") == "cooling_warning"
+            and event.cooling_notice_count >= 3
+            and m.get("tier") == "leader_10cm"
+            and hist.days_since_spike_peak < cfg.min_cooldown_days
+        ):
+            skipped_log.append({"ts_code": code, "reason": "COOLING_WARNING(板块集中降温潮)"})
             continue
 
         auc_ratio = bar.auction_amt / max(bar.prev_day_amt, 1.0)
@@ -585,9 +629,15 @@ def evaluate_auction_dispatch(
     ]
 
     action = "TRIGGER_ENTRY" if picks else "ANCHOR_OK_NO_COMFORT_TARGET"
+    if capacity_veto and picks:
+        picks = []
+        action = "ANCHOR_OK_NO_COMFORT_TARGET"
     reason = (
         "锚点共识已确认，存在进入舒适区的可交易跟随标的"
-        if picks else _build_no_comfort_reason(diagnostics, cfg)
+        if picks else (
+            "容量中军竞价水下负反馈，谨防前排炸板补跌"
+            if capacity_veto else _build_no_comfort_reason(diagnostics, cfg)
+        )
     )
     return {
         "action": action,

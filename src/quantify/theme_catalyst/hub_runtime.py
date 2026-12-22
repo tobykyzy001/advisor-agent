@@ -78,7 +78,7 @@ def atomic_write_json(path: Path, value: Any) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp_name, path)
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError):
         try:
             os.unlink(temp_name)
         except OSError:
@@ -147,27 +147,120 @@ def _active_members(theme_meta: dict, decision_time: str) -> list[dict]:
     ]
 
 
+def normalize_plan_themes(plan: dict) -> list[dict]:
+    """兼容单题材与多热点数组，统一返回 1～3 个 {event, theme_meta}。"""
+    raw_themes = plan.get("themes")
+    if isinstance(raw_themes, list) and raw_themes:
+        themes = [
+            {"event": copy.deepcopy(t.get("event")), "theme_meta": copy.deepcopy(t.get("theme_meta"))}
+            for t in raw_themes if isinstance(t, dict)
+        ]
+    else:
+        themes = [{
+            "event": copy.deepcopy(plan.get("event")),
+            "theme_meta": copy.deepcopy(plan.get("theme_meta")),
+        }]
+    if not 1 <= len(themes) <= 3:
+        raise HubRuntimeError("盘前计划 themes 必须包含 1～3 个候选热点")
+    return themes
+
+
+def _payload_active_codes(payload: dict) -> list[str]:
+    themes = normalize_plan_themes(payload)
+    codes: list[str] = []
+    for theme in themes:
+        event = CatalystEvent(**theme["event"])
+        for code in _active_member_codes(theme["theme_meta"], event.decision_time):
+            if code not in codes:
+                codes.append(code)
+    for held in payload.get("held_positions") or []:
+        code = held.get("ts_code")
+        if code and code not in codes:
+            codes.append(code)
+    return codes
+
+
+def collect_held_positions(root: str | Path, trade_date: str, *, dryrun: bool = False) -> list[dict]:
+    """收集在途短线持仓：题材账本多头、投机持仓、前一交易日 picks。"""
+    root = Path(root).resolve()
+    rows: dict[str, dict] = {}
+    try:
+        from ..research_hub.ledger_store import build_ledger
+        ledger = build_ledger(root, dry_run=dryrun)
+        for pos in ledger.get("positions") or []:
+            code = str(pos.get("symbol") or "")
+            if (pos.get("strategy_source") == "theme_catalyst"
+                    and pos.get("direction") == "LONG"
+                    and float(pos.get("quantity") or 0) > 0
+                    and code.endswith((".SH", ".SZ", ".BJ"))):
+                rows[code] = {
+                    "ts_code": code, "name": pos.get("name") or "",
+                    "source": "theme_ledger", "quantity": pos.get("quantity"),
+                    "avg_cost": pos.get("avg_cost"),
+                }
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    try:
+        from ..research_hub.ledger_store import load_holdings_view
+        view = load_holdings_view(root)
+        for item in view.get("items") or []:
+            code = str(item.get("code") or "")
+            if (item.get("investment_type") == "投机"
+                    and code.endswith((".SH", ".SZ", ".BJ")) and code not in rows):
+                rows[code] = {
+                    "ts_code": code, "name": item.get("name") or "",
+                    "source": "speculative_holding", "quantity": item.get("quantity"),
+                    "avg_cost": item.get("cost_price"),
+                }
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    try:
+        runs_dir = root / "output" / "research-hub" / "runs"
+        prev_dates = sorted(
+            d.name for d in runs_dir.iterdir()
+            if d.is_dir() and d.name < trade_date and (d / "result.json").is_file()
+        )
+        if prev_dates:
+            prev = _read_json(runs_dir / prev_dates[-1] / "result.json") or {}
+            for pick in prev.get("picks") or []:
+                code = str(pick.get("ts_code") or "")
+                if code.endswith((".SH", ".SZ", ".BJ")) and code not in rows:
+                    rows[code] = {
+                        "ts_code": code, "name": pick.get("name") or "",
+                        "source": "prev_day_pick", "prev_trade_date": prev_dates[-1],
+                    }
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return list(rows.values())
+
+
 def _validate_plan(plan: dict, trade_date: str) -> None:
     if not isinstance(plan, dict):
         raise HubRuntimeError("盘前计划必须是 JSON 对象")
     if _normalize_date(str(plan.get("trade_date", ""))) != trade_date:
         raise HubRuntimeError("盘前计划 trade_date 与冻结日期不一致")
-    event = plan.get("event")
-    theme_meta = plan.get("theme_meta")
-    if not isinstance(event, dict) or not isinstance(theme_meta, dict):
-        raise HubRuntimeError("盘前计划缺少 event 或 theme_meta")
-    if not isinstance(theme_meta.get("members"), list) or not theme_meta["members"]:
-        raise HubRuntimeError("盘前计划 theme_meta.members 不能为空")
-    if str(event.get("decision_time", ""))[:10] != trade_date:
-        raise HubRuntimeError("event.decision_time 必须落在冻结交易日")
-    ok, message = validate_no_lookahead(CatalystEvent(**event))
-    if not ok:
-        raise FrozenStageInvalid(message)
-    codes = [member.get("ts_code") for member in theme_meta["members"]]
-    if any(not isinstance(code, str) or not code for code in codes):
-        raise HubRuntimeError("题材成员存在空 ts_code")
-    if len(codes) != len(set(codes)):
-        raise HubRuntimeError("题材成员 ts_code 重复")
+    themes = normalize_plan_themes(plan)
+    seen_theme_ids: set[str] = set()
+    for theme in themes:
+        event = theme.get("event")
+        theme_meta = theme.get("theme_meta")
+        if not isinstance(event, dict) or not isinstance(theme_meta, dict):
+            raise HubRuntimeError("盘前计划缺少 event 或 theme_meta")
+        if not isinstance(theme_meta.get("members"), list) or not theme_meta["members"]:
+            raise HubRuntimeError("盘前计划 theme_meta.members 不能为空")
+        if str(event.get("decision_time", ""))[:10] != trade_date:
+            raise HubRuntimeError("event.decision_time 必须落在冻结交易日")
+        if event.get("theme_id") in seen_theme_ids:
+            raise HubRuntimeError("盘前计划 themes 存在重复 theme_id")
+        seen_theme_ids.add(str(event.get("theme_id")))
+        ok, message = validate_no_lookahead(CatalystEvent(**event))
+        if not ok:
+            raise FrozenStageInvalid(message)
+        codes = [member.get("ts_code") for member in theme_meta["members"]]
+        if any(not isinstance(code, str) or not code for code in codes):
+            raise HubRuntimeError("题材成员存在空 ts_code")
+        if len(codes) != len(set(codes)):
+            raise HubRuntimeError("同一题材成员 ts_code 重复")
     quantile = float(plan.get("macro_sentiment_quantile", 0.55))
     if not 0.0 <= quantile <= 1.0:
         raise HubRuntimeError("macro_sentiment_quantile 必须在 [0,1]")
@@ -211,7 +304,7 @@ def verify_stage1(envelope: dict, trade_date: str | None = None) -> dict:
         raise FrozenStageInvalid(message)
     if event.decision_time[:10] != normalized:
         raise FrozenStageInvalid("event.decision_time 与冻结日期不一致")
-    for code in _active_member_codes(payload["theme_meta"], event.decision_time):
+    for code in _payload_active_codes(payload):
         if code not in payload.get("market_context", {}):
             raise FrozenStageInvalid(f"冻结上下文缺少 {code} T-1 市值/成交额字段")
     return payload
@@ -222,7 +315,7 @@ def _active_member_codes(theme_meta: dict, decision_time: str) -> list[str]:
 
 
 def _plan_from_payload(payload: dict, trade_date: str) -> dict:
-    return {
+    result = {
         "trade_date": _normalize_date(str(payload.get("trade_date") or trade_date)),
         "event": copy.deepcopy(payload["event"]),
         "theme_meta": copy.deepcopy(payload["theme_meta"]),
@@ -232,6 +325,9 @@ def _plan_from_payload(payload: dict, trade_date: str) -> dict:
             (payload.get("sources") or {}).get("plan", {}).get("declared_sources", [])
         ),
     }
+    if payload.get("themes"):
+        result["themes"] = copy.deepcopy(payload["themes"])
+    return result
 
 
 def resolve_or_synthesize_plan(
@@ -281,29 +377,48 @@ def freeze_stage1(
     plan_source: str | None = None,
     token: str | None = None,
     token_root: str | Path | None = None,
+    dryrun: bool = False,
 ) -> dict:
     trade_date = _normalize_date(trade_date)
     path = Path(plan_file) if plan_file else plan_path(root, trade_date)
     plan_supplied = plan is not None
     plan = copy.deepcopy(plan) if plan is not None else copy.deepcopy(_read_json(path))
     _validate_plan(plan, trade_date)
-    event = plan["event"]
-    active = _active_members(plan["theme_meta"], event["decision_time"])
+    themes = normalize_plan_themes(plan)
+    event = themes[0]["event"]
+    active_by_code: dict[str, dict] = {}
+    for theme in themes:
+        for member in _active_members(theme["theme_meta"], theme["event"]["decision_time"]):
+            active_by_code.setdefault(member["ts_code"], member)
+    active = list(active_by_code.values())
+    held_positions = collect_held_positions(root, trade_date, dryrun=dryrun)
+    for held in held_positions:
+        held["themes"] = [
+            theme["event"].get("theme_id") for theme in themes
+            if any(m.get("ts_code") == held["ts_code"] for m in theme["theme_meta"].get("members") or [])
+        ]
+    fetch_members = list(active)
+    known_codes = {m["ts_code"] for m in fetch_members}
+    for held in held_positions:
+        if held["ts_code"] not in known_codes:
+            fetch_members.append({"ts_code": held["ts_code"], "name": held.get("name", "")})
     client = TushareClient(read_token(token, token_root or root))
     open_days = client.trade_calendar(trade_date, trade_date)
     if not open_days or open_days[0] != trade_date.replace("-", ""):
         raise HubRuntimeError(f"{trade_date} 不是 A 股交易日，Stage 1 不冻结")
     histories, market_context, history_source = fetch_history_bundle(
-        client, trade_date, active
+        client, trade_date, fetch_members
     )
     payload = {
         "trade_date": trade_date,
         "event": event,
-        "theme_meta": plan["theme_meta"],
+        "theme_meta": themes[0]["theme_meta"],
+        "themes": themes,
         "macro_sentiment_quantile": float(plan.get("macro_sentiment_quantile", 0.55)),
         "config": config_to_json(plan.get("config") or {}),
         "histories": histories,
         "market_context": market_context,
+        "held_positions": held_positions,
         "sources": {
             "plan": {
                 "path": plan_source or (str(path) if not plan_supplied else "synthesized"),
@@ -356,6 +471,220 @@ def _bar_from_sample(code: str, sample: dict) -> AuctionBar:
     )
 
 
+def _annotate_theme_result(result: dict, theme: dict, theme_index: int) -> dict:
+    event = theme["event"]
+    theme_meta = theme["theme_meta"]
+    fields = {
+        "theme_id": event.get("theme_id"),
+        "theme_name": theme_meta.get("name") or event.get("theme_id"),
+        "catalyst_level": event.get("catalyst_level"),
+        "theme_action": result.get("action"),
+        "theme_anchor_confirmed": bool(result.get("anchors")),
+        "theme_index": theme_index,
+    }
+    for group in ("candidate_diagnostics", "anchors", "picks"):
+        for row in result.get(group) or []:
+            row.update(copy.deepcopy(fields))
+    return result
+
+
+def _theme_summary(theme: dict, result: dict) -> dict:
+    event = theme["event"]
+    theme_meta = theme["theme_meta"]
+    anchors = result.get("anchors") or []
+    picks = result.get("picks") or []
+    return {
+        "theme_id": event.get("theme_id"),
+        "theme_name": theme_meta.get("name") or event.get("theme_id"),
+        "catalyst_level": event.get("catalyst_level"),
+        "pub_time": event.get("pub_time"),
+        "summary": event.get("summary", ""),
+        "action": result.get("action"),
+        "reason": result.get("reason", ""),
+        "anchor_confirmed": bool(anchors),
+        "anchors": anchors,
+        "pool_size": int((result.get("diagnostic_summary") or {}).get("pool_size", 0)),
+        "pick_count": len(picks),
+    }
+
+
+def _aggregate_theme_results(themes: list[dict], results: list[dict]) -> dict:
+    pairs = []
+    for index, (theme, result) in enumerate(zip(themes, results)):
+        annotated = _annotate_theme_result(copy.deepcopy(result), theme, index)
+        summary = _theme_summary(theme, annotated)
+        pairs.append((theme, annotated, summary))
+    if len(pairs) == 1:
+        only = pairs[0][1]
+        only["theme_summaries"] = [pairs[0][2]]
+        return only
+
+    action_rank = {"TRIGGER_ENTRY": 0, "ANCHOR_OK_NO_COMFORT_TARGET": 1}
+    level_rank = {"S": 0, "A": 1, "B": 2}
+    def summary_key(pair):
+        _theme, res, summary = pair
+        anchors = summary["anchors"] or []
+        strength = max(
+            [float(a.get("robust_auc_ratio") or 0.0) for a in anchors]
+            + [float(a.get("open_pct") or 0.0) / 100.0 for a in anchors] + [0.0]
+        )
+        top_pick = max([float(p.get("composite_score") or 0.0) for p in (res.get("picks") or [])] + [0.0])
+        return (
+            action_rank.get(summary["action"], 2),
+            level_rank.get(summary["catalyst_level"], 3),
+            -strength,
+            -top_pick,
+        )
+    pairs.sort(key=summary_key)
+    summaries = [p[2] for p in pairs]
+
+    merged_by_code: dict[str, dict] = {}
+    ordered_codes: list[str] = []
+    for _theme, res, summary in pairs:
+        for row in res.get("candidate_diagnostics") or []:
+            code = row["ts_code"]
+            if code not in merged_by_code:
+                item = copy.deepcopy(row)
+                item["also_in_themes"] = []
+                merged_by_code[code] = item
+                ordered_codes.append(code)
+            else:
+                merged_by_code[code]["also_in_themes"].append({
+                    "theme_id": summary["theme_id"],
+                    "theme_name": summary["theme_name"],
+                    "catalyst_level": summary["catalyst_level"],
+                    "theme_action": summary["action"],
+                })
+    merged_diags = [merged_by_code[code] for code in ordered_codes]
+    merged_diags.sort(key=lambda d: (
+        -int(bool(d.get("eligible_for_pick"))),
+        -int(bool(d.get("theme_anchor_confirmed"))),
+        -float(d.get("composite_score") or 0.0),
+    ))
+    for rank, item in enumerate(merged_diags, start=1):
+        item["rank"] = rank
+
+    picks_pool = []
+    for _theme, res, summary in pairs:
+        if summary["anchor_confirmed"]:
+            picks_pool.extend(res.get("picks") or [])
+    picks_pool.sort(key=lambda p: -float(p.get("composite_score") or 0.0))
+    picks = picks_pool[:3]
+    for rank, pick in enumerate(picks, start=1):
+        pick["rank"] = rank
+
+    anchors = []
+    filtered_out = []
+    for _theme, res, summary in pairs:
+        anchors.extend(res.get("anchors") or [])
+        filtered_out.extend(res.get("filtered_out") or [])
+
+    if any(s["action"] == "TRIGGER_ENTRY" for s in summaries):
+        top_action = "TRIGGER_ENTRY"
+    elif any(s["anchor_confirmed"] for s in summaries):
+        top_action = "ANCHOR_OK_NO_COMFORT_TARGET"
+    else:
+        top_action = summaries[0]["action"]
+    top = summaries[0]
+    return {
+        "action": top_action,
+        "reason": top["reason"],
+        "theme_name": top["theme_name"],
+        "catalyst_level": top["catalyst_level"],
+        "anchors": anchors,
+        "picks": picks,
+        "filtered_out": filtered_out,
+        "candidate_diagnostics": merged_diags,
+        "diagnostic_summary": {
+            "pool_size": len(merged_diags),
+            "diagnosed": len(merged_diags),
+            "eligible_for_pick": sum(1 for d in merged_diags if d.get("eligible_for_pick")),
+            "stock_filters_passed": sum(1 for d in merged_diags if d.get("stock_filters_passed")),
+            "anchor_confirmed": any(s["anchor_confirmed"] for s in summaries),
+        },
+        "theme_summaries": summaries,
+        "themes_evaluated": len(themes),
+    }
+
+
+def evaluate_holding_exits(stage1_payload: dict, snapshot: dict, aggregate: dict, cfg: EngineConfig) -> list[dict]:
+    """09:25 在途短线持仓去留体检；只输出预警，不写交易。"""
+    held_positions = stage1_payload.get("held_positions") or []
+    if not held_positions:
+        return []
+    summaries = {s["theme_id"]: s for s in aggregate.get("theme_summaries") or []}
+    themes = normalize_plan_themes(stage1_payload)
+    samples = snapshot.get("samples") or {}
+    histories = stage1_payload.get("histories") or {}
+    context = stage1_payload.get("market_context") or {}
+    exits: list[dict] = []
+    for held in held_positions:
+        code = held.get("ts_code")
+        sample = samples.get(code)
+        if not sample:
+            continue
+        bar = _bar_from_sample(code, sample)
+        raw_hist = histories.get(code) or {}
+        hist = HistoricalMemoryInput(ts_code=code, **{k: v for k, v in raw_hist.items() if k != "ts_code"})
+        ctx = context.get(code) or {}
+        peak_price = hist.peak_price or float(ctx.get("peak_price") or 0.0)
+        prev_close = float(ctx.get("prev_close") or 0.0)
+        open_price = prev_close * (1 + bar.open_pct / 100.0) if prev_close > 0 and peak_price > 0 else 0.0
+        member = None
+        theme_id = None
+        event = None
+        for theme in themes:
+            found = next((m for m in theme["theme_meta"].get("members") or [] if m.get("ts_code") == code), None)
+            if found:
+                member = found
+                theme_id = theme["event"].get("theme_id")
+                event = theme["event"]
+                break
+        summary = summaries.get(theme_id) if theme_id else None
+        board_limit = float((member or {}).get("board_limit") or (20.0 if (member or {}).get("tier") == "elastic_20cm" else 10.0))
+        robust = bar.auction_amt / max(bar.ref_day_amt or bar.prev_day_amt, 1.0)
+        reasons: list[str] = []
+        if prev_close > 0 and peak_price > 0 and hist.days_since_spike_peak < cfg.min_cooldown_days and hist.cum_turnover_since_peak < cfg.min_turnover_digestion and hist.max_drawdown_since_peak >= 0.12:
+            ratio = open_price / peak_price
+            if 0.92 <= ratio <= 1.01 and bar.open_pct < board_limit - 0.25:
+                reasons.append(f"竞价撞未消化左肩套牢峰（{open_price:.2f}/{peak_price:.2f}={ratio:.3f}）")
+        if member and member.get("risk_flag") == "clarification_deny":
+            reasons.append("T-1 澄清无相关业务/无在手订单")
+        if member and member.get("risk_flag") == "cooling_warning" and int((event or {}).get("cooling_notice_count") or 0) >= 3:
+            reasons.append("板块集中降温/风险提示潮")
+        if 1 in hist.limit_up_days_ago and bar.open_pct < 0:
+            reasons.append("昨日涨停但今日竞价翻绿，强转弱不及预期")
+        if summary is not None:
+            if not summary.get("anchor_confirmed"):
+                reasons.append("所属题材无锚点共识")
+            if "容量中军竞价水下负反馈" in str(summary.get("reason") or ""):
+                reasons.append("容量中军绿盘负反馈")
+        else:
+            reasons.append("无明确题材锚点归属")
+        is_limit_up_open = bar.open_pct >= board_limit - 0.25
+        strong_lock = bar.bid_lock_ratio >= cfg.anchor_lock_ratio_min * 2
+        if is_limit_up_open and robust > cfg.anchor_lock_max_robust_auc_ratio and not strong_lock:
+            reasons.append("一字/触板竞价爆量漏单风险")
+        if reasons:
+            action = "EXIT_NOW"
+        elif (is_limit_up_open and (strong_lock or bar.is_backfill) and robust <= cfg.anchor_lock_max_robust_auc_ratio
+              and summary and summary.get("anchor_confirmed")):
+            action = "HOLD_STRONG"
+        else:
+            action = "WATCH_SEAL_OR_TRIM"
+        reason = "；".join(dict.fromkeys(reasons)) if reasons else (
+            "竞价强封且板块锚点稳固，锁板晋级；炸板止盈" if action == "HOLD_STRONG"
+            else "高开强势但尚未封板，开盘3分钟不封板或跌破开盘价/分时均价线即止盈"
+        )
+        exits.append({
+            "ts_code": code, "name": held.get("name") or "", "source": held.get("source") or "",
+            "theme_id": theme_id, "theme_name": (summary or {}).get("theme_name") or "",
+            "open_pct": bar.open_pct, "auction_amt": bar.auction_amt,
+            "action": action, "reason": reason, "reasons": reasons,
+        })
+    return exits
+
+
 def evaluate_snapshot(
     stage1_payload: dict,
     snapshot: dict,
@@ -368,10 +697,8 @@ def evaluate_snapshot(
     samples = snapshot.get("samples")
     if not isinstance(samples, dict):
         raise HubRuntimeError("竞价快照缺少 samples")
-    event = CatalystEvent(**stage1_payload["event"])
-    expected_codes = _active_member_codes(
-        stage1_payload["theme_meta"], event.decision_time
-    )
+    themes = normalize_plan_themes(stage1_payload)
+    expected_codes = _payload_active_codes(stage1_payload)
     missing = [code for code in expected_codes if code not in samples]
     if missing:
         raise HubRuntimeError(f"竞价截面不完整，缺少：{', '.join(missing)}")
@@ -382,31 +709,33 @@ def evaluate_snapshot(
         cfg = EngineConfig(**normalize_config(config_dict))
     except (TypeError, ValueError) as exc:
         raise HubRuntimeError(f"沙盒引擎参数无效：{exc}") from exc
-    histories = {
-        code: HistoricalMemoryInput(
-            ts_code=code,
-            **{
-                key: value
-                for key, value in raw.items()
-                if key != "ts_code"
-            }
+    market_context = stage1_payload.get("market_context") or {}
+    histories = {}
+    for code, raw in stage1_payload.get("histories", {}).items():
+        values = {k: v for k, v in raw.items() if k != "ts_code"}
+        ctx = market_context.get(code) or {}
+        if not values.get("peak_price") and ctx.get("peak_price") is not None:
+            values["peak_price"] = ctx.get("peak_price")
+        if not values.get("prev_close") and ctx.get("prev_close") is not None:
+            values["prev_close"] = ctx.get("prev_close")
+        histories[code] = HistoricalMemoryInput(ts_code=code, **values)
+    results = []
+    for theme in themes:
+        event = CatalystEvent(**theme["event"])
+        theme_codes = _active_member_codes(theme["theme_meta"], event.decision_time)
+        auctions = {code: _bar_from_sample(code, samples[code]) for code in theme_codes}
+        theme_histories = {code: histories[code] for code in theme_codes if code in histories}
+        result = evaluate_auction_dispatch(
+            theme_meta=theme["theme_meta"], event=event, histories=theme_histories,
+            auctions=auctions,
+            macro_sentiment_quantile=float(stage1_payload.get("macro_sentiment_quantile", 0.55)),
+            cfg=cfg,
         )
-        for code, raw in stage1_payload.get("histories", {}).items()
-    }
-    auctions = {
-        code: _bar_from_sample(code, samples[code])
-        for code in expected_codes
-    }
-    return evaluate_auction_dispatch(
-        theme_meta=stage1_payload["theme_meta"],
-        event=event,
-        histories=histories,
-        auctions=auctions,
-        macro_sentiment_quantile=float(
-            stage1_payload.get("macro_sentiment_quantile", 0.55)
-        ),
-        cfg=cfg,
-    )
+        results.append(result)
+    aggregate = _aggregate_theme_results(themes, results)
+    aggregate["holding_exits"] = evaluate_holding_exits(stage1_payload, snapshot, aggregate, cfg)
+    aggregate["intraday_discipline"] = "开盘首 1-3 分钟若冲前高不破并放量跌破开盘价与分时均价线，无条件清仓离场。"
+    return aggregate
 
 
 def _require_sha(stage1_envelope: dict, snapshot: dict) -> None:
@@ -433,9 +762,7 @@ def _write_completed_run(
     trade_date = _normalize_date(trade_date)
     directory = run_dir(root, trade_date)
     stage1_payload = stage1_envelope["payload"]
-    expected_codes = _active_member_codes(
-        stage1_payload["theme_meta"], stage1_payload["event"]["decision_time"]
-    )
+    expected_codes = _payload_active_codes(stage1_payload)
     missing = [code for code in expected_codes if code not in snapshot.get("samples", {})]
     if missing:
         raise HubRuntimeError(f"竞价截面不完整，缺少：{', '.join(missing)}")
@@ -497,8 +824,7 @@ def _build_live_snapshot(
     *,
     wait_seconds: float = 8.0,
 ) -> dict:
-    event = stage1_payload["event"]
-    codes = _active_member_codes(stage1_payload["theme_meta"], event["decision_time"])
+    codes = _payload_active_codes(stage1_payload)
     context = stage1_payload["market_context"]
     samples: dict[str, dict] = {}
     for code in codes:
@@ -546,9 +872,7 @@ def backfill_stage2(root: str | Path, trade_date: str) -> dict:
     directory = run_dir(root, trade_date)
     stage1_envelope = _read_json(directory / "stage1.json")
     stage1_payload = verify_stage1(stage1_envelope, trade_date)
-    codes = _active_member_codes(
-        stage1_payload["theme_meta"], stage1_payload["event"]["decision_time"]
-    )
+    codes = _payload_active_codes(stage1_payload)
     context = stage1_payload["market_context"]
     samples: dict[str, dict] = {}
     for code in codes:

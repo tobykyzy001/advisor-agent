@@ -17,6 +17,11 @@ export const HUB_STAGE_TIMES = Object.freeze({
 })
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 const MAX_LATE_TICK_MS = 90 * 1000
+// Stage 1 补触发截止线（不含）：宿主在 09:00 前休眠或延迟打开时，只要仍在
+// 09:00:00 ~ 09:24:00 之间（工作日）即可自动补触发早盘建池。
+export const STAGE1_CATCHUP_END = '09:24:00'
+// 轻量级补触发检查周期（毫秒）：机器睡眠唤醒后最多 30 秒内感知并补跑 stage1。
+const STAGE1_CATCHUP_POLL_MS = 30 * 1000
 
 function parseTime(text) {
   const [hour, minute, second] = String(text).split(':').map(Number)
@@ -64,6 +69,21 @@ export function nextStageTrigger(stage, now = new Date()) {
     if (candidate.getTime() > now.getTime()) return candidate
   }
   throw new Error('未来 16 天内未找到工作日触发点')
+}
+
+function timeTextToSeconds(text) {
+  const { hour, minute, second } = parseTime(text)
+  return hour * 3600 + minute * 60 + second
+}
+
+// 判断 now 是否处于上海时间工作日 [09:00:00, STAGE1_CATCHUP_END) 补触发窗口内。
+export function inStage1CatchupWindow(now = new Date(), endText = STAGE1_CATCHUP_END) {
+  const p = shanghaiDateParts(now)
+  // 周末不补触发；节假日由 Stage 1 的 Tushare 交易日历检查拒绝。
+  if (p.weekday === 0 || p.weekday === 6) return false
+  const secondsOfDay = p.hour * 3600 + p.minute * 60 + p.second
+  return secondsOfDay >= timeTextToSeconds(HUB_STAGE_TIMES.stage1)
+    && secondsOfDay < timeTextToSeconds(endText)
 }
 
 export function sessionDispatchPath(workspaceRoot, tradeDate) {
@@ -136,6 +156,9 @@ export function createResearchHubScheduler(options) {
   const timers = new Map()
   const running = new Map()
   const pendingSessionTasks = []
+  let catchupTimer = null
+  // 记录最近一次补触发所对应的交易日与触发时刻，避免同一触发点被重复补跑。
+  let lastCatchupKey = ''
   const state = {
     timezone: HUB_TIMEZONE,
     startedAt: null,
@@ -263,14 +286,22 @@ export function createResearchHubScheduler(options) {
       timers.delete(stage)
       const actual = Date.now()
       if (actual - target.getTime() > MAX_LATE_TICK_MS) {
-        state.lastRuns[stage] = {
-          stage,
-          tradeDate: shanghaiDateString(target),
-          ok: false,
-          skipped: true,
-          startedAt: new Date(actual).toISOString(),
-          finishedAt: new Date(actual).toISOString(),
-          error: '宿主休眠/卡顿错过触发窗口，按策略不迟到补跑',
+        const actualDate = new Date(actual)
+        const sameTradeDate = shanghaiDateString(actualDate) === shanghaiDateString(target)
+        // 仅 stage1 在迟到且仍未越过 09:24:00 时补触发；stage2 等仍保持 90 秒严格窗口。
+        if (stage === 'stage1' && sameTradeDate && inStage1CatchupWindow(actualDate)) {
+          logger.warn?.('[research-hub] stage1 定时触发迟到，仍在补触发窗口内，转补触发')
+          await maybeCatchupStage1(actualDate)
+        } else {
+          state.lastRuns[stage] = {
+            stage,
+            tradeDate: shanghaiDateString(target),
+            ok: false,
+            skipped: true,
+            startedAt: actualDate.toISOString(),
+            finishedAt: actualDate.toISOString(),
+            error: '宿主休眠/卡顿错过触发窗口，按策略不迟到补跑',
+          }
         }
       } else {
         const workspaceRoot = String(getWorkspaceRoot() || '').trim()
@@ -364,6 +395,57 @@ export function createResearchHubScheduler(options) {
     return readSessionDispatch(workspaceRoot, tradeDate)
   }
 
+  // 释放已认领但投递失败的定时会话任务：仅当对应 session_id 仍为空时清除
+  // claim_at 并重新入队，允许客户端重试；已成功绑定会话的不释放。
+  async function releaseScheduledSession(workspaceRoot, filter = {}) {
+    const tradeDate = filter.tradeDate || shanghaiDateString(new Date())
+    const stages = filter.stage ? [filter.stage] : ['stage1', 'stage2']
+    if (stages.some((stage) => !['stage1', 'stage2'].includes(stage))) {
+      throw new Error('release stage 仅支持 stage1 / stage2')
+    }
+    return await withSessionDispatchLock(workspaceRoot, tradeDate, async () => {
+      const dispatch = readSessionDispatch(workspaceRoot, tradeDate)
+      const released = []
+      for (const stage of stages) {
+        const claimKey = `${stage}_claim_at`
+        const sessionKey = `${stage}_session_id`
+        if (dispatch[sessionKey]) continue
+        if (!dispatch[claimKey]) continue
+        dispatch[claimKey] = null
+        released.push(stage)
+        enqueueScheduledSession(workspaceRoot, tradeDate, stage)
+      }
+      if (released.length) writeJsonAtomic(sessionDispatchPath(workspaceRoot, tradeDate), dispatch)
+      return { released, dispatch }
+    })
+  }
+
+  // 补触发 stage1：工作日上海时间 [09:00:00, 09:24:00) 内，若工作区已绑定、
+  // 当日正式计划不存在、stage1 未认领且没有在排队/运行中的当日 stage1 任务，
+  // 则立即执行 handleStage1。
+  async function maybeCatchupStage1(now = new Date(), forcedWorkspace = null) {
+    let current = now
+    if (typeof now === 'string') current = new Date(now)
+    if (!(current instanceof Date) || Number.isNaN(current.getTime())) return null
+    if (!inStage1CatchupWindow(current)) return null
+    const workspaceRoot = forcedWorkspace || String(getWorkspaceRoot() || '').trim()
+    if (!workspaceRoot) return null
+    const tradeDate = shanghaiDateString(current)
+    const formalPlan = join(workspaceRoot, 'output', 'research-hub', 'plans', `${tradeDate}.json`)
+    if (existsSync(formalPlan)) return null
+    const dispatch = readSessionDispatch(workspaceRoot, tradeDate)
+    if (dispatch.stage1_claim_at) return null
+    if (running.has('stage1')) return null
+    const queued = pendingSessionTasks.some((task) => (
+      task.workspaceRoot === workspaceRoot && task.tradeDate === tradeDate && task.stage === 'stage1'
+    ))
+    if (queued) return null
+    const catchupKey = `${workspaceRoot}|${tradeDate}|${current.getTime()}`
+    if (lastCatchupKey === catchupKey) return null
+    lastCatchupKey = catchupKey
+    return await handleStage1(current, workspaceRoot)
+  }
+
   async function handleStage1(target, workspaceRoot) {
     const tradeDate = shanghaiDateString(target)
     const dispatch = readSessionDispatch(workspaceRoot, tradeDate)
@@ -411,12 +493,27 @@ export function createResearchHubScheduler(options) {
     for (const jobKey of Object.keys(HUB_STAGE_TIMES)) {
       schedule(jobKey, nextStageTrigger(jobKey, now))
     }
+    // 启动时立即尝试一次 stage1 补触发（覆盖 09:01:30 之后打开/唤醒的场景）。
+    void maybeCatchupStage1(now).catch((error) => {
+      logger.warn?.(`[research-hub] stage1 启动补触发失败：${error instanceof Error ? error.message : error}`)
+    })
+    // 30 秒周期轻量检查：机器睡眠唤醒或延迟打开时只要仍在 09:24 前都能自动补触发。
+    if (catchupTimer) clearInterval(catchupTimer)
+    catchupTimer = setInterval(() => {
+      if (!state.startedAt) return
+      void maybeCatchupStage1(new Date()).catch((error) => {
+        logger.warn?.(`[research-hub] stage1 周期补触发失败：${error instanceof Error ? error.message : error}`)
+      })
+    }, STAGE1_CATCHUP_POLL_MS)
+    catchupTimer.unref?.()
     return snapshot()
   }
 
   function stop() {
     for (const timer of timers.values()) clearTimeout(timer)
     timers.clear()
+    if (catchupTimer) clearInterval(catchupTimer)
+    catchupTimer = null
     state.startedAt = null
     state.next = { stage1: null, stage2: null, momentum_intraday: null, daily_close_sync: null }
   }
@@ -424,7 +521,9 @@ export function createResearchHubScheduler(options) {
   return {
     start, stop, getStatus: snapshot, runStage,
     enqueueScheduledSession, getPendingSessionTask, claimScheduledSession,
-    reportScheduledSession, getDispatchState, handleStage1, handleStage2,
+    reportScheduledSession, releaseScheduledSession, getDispatchState,
+    maybeCatchupStage1, handleStage1, handleStage2,
+    STAGE1_CATCHUP_END,
     _state: state,
   }
 }

@@ -902,6 +902,65 @@ def percentile_rank(values: list[float], current: float) -> float | None:
     return le / len(values) * 100.0
 
 
+def rank_top_n_candidates(candidates: list[dict]) -> list[str]:
+    """七大板块轮询：先板块内排序，再取各板块第1名、第2名…生成选品名次。"""
+    groups: dict[str, list[dict]] = {}
+    for item in candidates:
+        if abs(float(item.get("composite", 0.0))) < 0.20:
+            continue
+        if float(item.get("uninflated_strength", 0.0)) < 0.20:
+            continue
+        groups.setdefault(str(item.get("sector", "其他")), []).append(item)
+    for members in groups.values():
+        members.sort(key=lambda x: (
+            -int(bool(x.get("strong_resonance")) and float(x.get("uninflated_strength", 0.0)) >= 0.40),
+            -float(x.get("uninflated_strength", 0.0)),
+            -abs(float(x.get("composite", 0.0))),
+            str(x.get("code", "")),
+        ))
+    sector_order = sorted(groups, key=lambda s: (-float(groups[s][0].get("uninflated_strength", 0.0)), s))
+    ranked: list[str] = []
+    layer = 0
+    while True:
+        added = False
+        for sector in sector_order:
+            if layer < len(groups[sector]):
+                ranked.append(groups[sector][layer]["code"])
+                added = True
+        if not added:
+            break
+        layer += 1
+    return ranked
+
+
+def select_top_n(items: list[dict], prev_state: dict | None, top_n: int, hold_ratio: float) -> dict[str, str]:
+    ranked = rank_top_n_candidates(items)
+    rank_map = {code: i + 1 for i, code in enumerate(ranked)}
+    by_code = {it["code"]: it for it in items}
+    prev_map = {
+        x["code"]: float(x.get("exec_weight_pct", x.get("weight_pct", 0.0)) or 0.0)
+        for x in ((prev_state or {}).get("items") or [])
+    }
+    hold_limit = int(round(top_n * hold_ratio))
+    selected: dict[str, str] = {}
+    for code, prev_w in prev_map.items():
+        if code in rank_map and abs(prev_w) > 1e-6 and code in by_code:
+            comp = float(by_code[code].get("composite", 0.0))
+            if prev_w * comp > 0 and rank_map[code] <= hold_limit:
+                selected[code] = "老仓保持带"
+    for code in ranked:
+        if len(selected) >= top_n:
+            break
+        if code not in selected:
+            selected[code] = "TopN入选"
+    for it in items:
+        code = it["code"]
+        it["selection_rank"] = rank_map.get(code, 0)
+        it["selected_in_top_n"] = code in selected
+        it["selection_source"] = selected.get(code, "")
+    return selected
+
+
 def calc_portfolio_vol_multiplier(
     loaded: dict[str, list[dict]],
     items: list[dict] | None = None,
@@ -915,6 +974,9 @@ def calc_portfolio_vol_multiplier(
     profile: str = DEFAULT_PROFILE,
     seasonal_carry_filter: bool = True,
     min_bars: int = 60,
+    top_n: int = 0,
+    top_n_hold_ratio: float = 1.5,
+    prev_state: dict | None = None,
 ) -> tuple[float, float | None, int]:
     """用前收盘可见的未缩放基础组合轨迹，计算当前组合二次波控乘数。
 
@@ -956,7 +1018,10 @@ def calc_portfolio_vol_multiplier(
         carry_ema_seq = calc_ema_nullable(carries, span=carry_span)
         seasonal_excluded = bool(seasonal_carry_filter and code in SEASONAL_NO_CARRY_CODES)
         composites: list[float | None] = [None] * len(series)
+        uninflateds: list[float | None] = [None] * len(series)
         vols: list[float | None] = [None] * len(series)
+        orig_pw = PROFILES[profile][1]
+        orig_sum = max(sum(orig_pw.values()), 1e-12)
         for i in range(len(series)):
             if i + 1 < min_bars:
                 continue
@@ -988,6 +1053,13 @@ def calc_portfolio_vol_multiplier(
                 + pw["carry"] * carry_sig
                 + pw["baltas"] * baltas
             ) / pw_sum
+            uninflateds[i] = (
+                orig_pw["donchian"] * float(don_seq[i])
+                + orig_pw["kama_dual"] * float(kama_seq[i])
+                + orig_pw["goulding"] * (gould if long_available else 0.0)
+                + orig_pw["carry"] * (carry_sig if not (carry_missing or seasonal_excluded) else 0.0)
+                + orig_pw["baltas"] * (baltas if (long_available and baltas is not None) else 0.0)
+            ) / orig_sum
             if i >= 19:
                 vol20 = statistics.pstdev(rets[i - 19:i + 1]) * math.sqrt(252.0)
                 if math.isfinite(vol20) and vol20 > 1e-8:
@@ -996,6 +1068,7 @@ def calc_portfolio_vol_multiplier(
             "index_by_date": {str(bar["trade_date"]): i for i, bar in enumerate(series)},
             "rets": rets,
             "composites": composites,
+            "uninflateds": uninflateds,
             "vols": vols,
         }
 
@@ -1016,9 +1089,39 @@ def calc_portfolio_vol_multiplier(
             code: weight for code, weight in prev_weights.items()
             if abs(weight) > 1e-12 and prev_date not in prepared[code]["index_by_date"]
         }
-        n_active = len(candidates) + len(frozen)
         weights: dict[str, float] = dict(frozen)
-        if n_active:
+        if top_n > 0:
+            selection_inputs = [
+                {
+                    "code": code, "sector": UNIVERSE_META.get(code, ("", "其他"))[1],
+                    "composite": comp,
+                    "uninflated_strength": float(data["uninflateds"][data["index_by_date"][prev_date]] or 0.0),
+                    "strong_resonance": abs(comp) >= 0.40,
+                }
+                for code, (comp, vol20) in candidates.items()
+                for data in [prepared[code]]
+                if data["uninflateds"][data["index_by_date"][prev_date]] is not None
+            ]
+            ranked = rank_top_n_candidates(selection_inputs)
+            rank_map = {code: i + 1 for i, code in enumerate(ranked)}
+            hold_limit = int(round(top_n * top_n_hold_ratio))
+            selected: list[str] = []
+            for code, prev_w in prev_weights.items():
+                if (code in rank_map and abs(prev_w) > 1e-6
+                        and prev_w * candidates[code][0] > 0 and rank_map[code] <= hold_limit):
+                    selected.append(code)
+            for code in ranked:
+                if len(selected) >= top_n:
+                    break
+                if code not in selected:
+                    selected.append(code)
+            denom = max(top_n, len(selected) + len(frozen))
+            for code in selected:
+                comp, vol20 = candidates[code]
+                raw_lev = comp * min(vol_target / vol20, vol_cap)
+                weights[code] = raw_lev / denom
+        elif len(candidates) + len(frozen):
+            n_active = len(candidates) + len(frozen)
             for code, (comp, vol20) in candidates.items():
                 raw_lev = comp * min(vol_target / vol20, vol_cap)
                 weights[code] = raw_lev / n_active
@@ -1181,6 +1284,14 @@ def evaluate_instrument(
         + pw["carry"] * carry_sig
         + pw["baltas"] * (baltas if baltas is not None else 0.0)
     ) / pw_sum
+    orig_pw = PROFILES[profile][1]
+    weighted_uninflated = (
+        orig_pw["donchian"] * don
+        + orig_pw["kama_dual"] * kd
+        + orig_pw["goulding"] * (gould_value if not short_history else 0.0)
+        + orig_pw["carry"] * (carry_sig if not (carry_missing or carry_seasonal_excluded) else 0.0)
+        + orig_pw["baltas"] * ((baltas if baltas is not None else 0.0) if not short_history else 0.0)
+    ) / max(sum(orig_pw.values()), 1e-12)
 
     short_dir = dir_label(short_score, 0.25)
     mid_dir = dir_label(mid_score, 0.20)
@@ -1308,6 +1419,8 @@ def evaluate_instrument(
         "long_dir": long_dir,
         "mid_divergence": mid_divergence,
         "composite": composite,
+        "uninflated_strength": weighted_uninflated,
+        "strong_resonance": bucket in {"三期共振强多", "三期共振强空"},
         "composite_dir": dir_label(composite, 0.20),
         "bucket": bucket,
         "advice": advice,
@@ -1353,6 +1466,8 @@ def state_config_changed(
     profile: str,
     seasonal_carry_filter: bool = True,
     portfolio_vol_target: float = 0.10,
+    top_n: int = 0,
+    top_n_hold_ratio: float = 1.5,
 ) -> bool:
     """品种范围、权重或波控配置改变时重置缓冲带，禁止沿用不兼容旧仓位。"""
     if not prev_state:
@@ -1369,6 +1484,13 @@ def state_config_changed(
             rel_tol=0.0,
             abs_tol=1e-12,
         )
+        or int(prev_params.get("top_n", 0)) != int(top_n)
+        or not math.isclose(
+            float(prev_params.get("top_n_hold_ratio", top_n_hold_ratio)),
+            top_n_hold_ratio,
+            rel_tol=0.0,
+            abs_tol=1e-12,
+        )
     )
 
 
@@ -1378,6 +1500,8 @@ def apply_rebalance_buffer(
     buffer_pct: float = 0.20,
     vol_target: float = 0.15,
     port_vol_mult: float = 1.0,
+    top_n: int = 0,
+    top_n_hold_ratio: float = 1.5,
 ) -> dict[str, int]:
     """对组合目标权重施加换手缓冲带（Carver 经典降换手规则）。
 
@@ -1389,12 +1513,25 @@ def apply_rebalance_buffer(
     prev_map = {x["code"]: x for x in (prev_state.get("items") or [])} if prev_state else {}
     min_ref_pct = (vol_target / n_active) * port_vol_mult * 100.0 if n_active else 0.0
     counts = {"rebalance": 0, "roll": 0, "hold": 0, "init": 0}
+    selected_codes = set(select_top_n(items, prev_state, top_n, top_n_hold_ratio)) if top_n > 0 else set()
+    denom = max(top_n, len(selected_codes)) if top_n > 0 else n_active
 
     for it in items:
-        it["base_weight_pct"] = (it["raw_lev"] / n_active) * 100.0 if n_active else 0.0
-        tgt = (it["raw_lev"] / n_active) * port_vol_mult * 100.0 if n_active else 0.0
+        chosen = top_n <= 0 or it["code"] in selected_codes
+        it["base_weight_pct"] = (it["raw_lev"] / denom) * 100.0 if denom and chosen else 0.0
+        tgt = (it["raw_lev"] / denom) * port_vol_mult * 100.0 if denom and chosen else 0.0
         it["target_weight_pct"] = tgt
         old = prev_map.get(it["code"])
+        if top_n > 0 and not chosen:
+            prev_w = float(old.get("exec_weight_pct", old.get("weight_pct", 0.0))) if old else 0.0
+            it["exec_weight_pct"] = 0.0
+            it["weight_pct"] = 0.0
+            if abs(prev_w) > 1e-6:
+                it["rebalance_action"] = "需调仓(轮出)"
+                counts["rebalance"] += 1
+            else:
+                it["rebalance_action"] = "未入精选池"
+            continue
         if not old:
             it["exec_weight_pct"] = tgt
             it["weight_pct"] = tgt
@@ -1886,6 +2023,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--token", default=None, help="Tushare Pro token（覆盖环境变量/.env）")
     ap.add_argument("--full-days", type=int, default=1500, help="首次全量刷库回看自然日数（默认 1500≈4年）")
     ap.add_argument("--min-bars", type=int, default=60, help="计算所需最少交易日根数（默认 60，短史自动降级）")
+    ap.add_argument("--top-n", type=int, default=0, help="Top-N 跨板块浓缩持仓数；0=全池覆盖（默认）")
+    ap.add_argument("--top-n-hold-ratio", type=float, default=1.5, help="Top-N 老仓排名保持缓冲倍数（默认 1.5）")
     ap.add_argument("--max-stale-days", type=int, default=10, help="缓存过期门禁自然天数（默认 10）")
     ap.add_argument("--vol-target", type=float, default=0.15, help="单品种年化波动率目标（默认 0.15）")
     ap.add_argument("--vol-cap", type=float, default=2.0, help="单品种杠杆上限（默认 2.0）")
@@ -2033,6 +2172,17 @@ def main(argv: list[str] | None = None) -> int:
         and args.portfolio_vol_target > 0
     )
     portfolio_vol_target = 0.0 if portfolio_vol_auto_disabled else args.portfolio_vol_target
+    prev_state = load_state(state_file)
+    prev_as_of = prev_state.get("as_of") if prev_state else None
+    universe_signature = f"{universe_key}:" + ",".join(sorted(universe))
+    config_changed = state_config_changed(
+        prev_state, universe_signature, args.profile,
+        seasonal_carry_filter=seasonal_carry_filter,
+        portfolio_vol_target=portfolio_vol_target,
+        top_n=args.top_n,
+        top_n_hold_ratio=args.top_n_hold_ratio,
+    )
+    effective_prev = None if config_changed else prev_state
     port_vol_mult, portfolio_base_vol, portfolio_vol_samples = calc_portfolio_vol_multiplier(
         loaded,
         items,
@@ -2046,21 +2196,17 @@ def main(argv: list[str] | None = None) -> int:
         profile=args.profile,
         seasonal_carry_filter=seasonal_carry_filter,
         min_bars=args.min_bars,
+        top_n=args.top_n,
+        top_n_hold_ratio=args.top_n_hold_ratio,
+        prev_state=effective_prev,
     )
 
     # 第 4 步：施加换手缓冲带 + 对比历史状态 + 写报告
-    prev_state = load_state(state_file)
-    prev_as_of = prev_state.get("as_of") if prev_state else None
-    universe_signature = f"{universe_key}:" + ",".join(sorted(universe))
-    config_changed = state_config_changed(
-        prev_state, universe_signature, args.profile,
-        seasonal_carry_filter=seasonal_carry_filter,
-        portfolio_vol_target=portfolio_vol_target,
-    )
     buffer_counts = apply_rebalance_buffer(
-        items, None if config_changed else prev_state,
+        items, effective_prev,
         buffer_pct=args.rebalance_buffer, vol_target=args.vol_target,
         port_vol_mult=port_vol_mult,
+        top_n=args.top_n, top_n_hold_ratio=args.top_n_hold_ratio,
     )
     changes = diff_states(prev_state, items)
     if config_changed:
@@ -2083,6 +2229,8 @@ def main(argv: list[str] | None = None) -> int:
         "universe_signature": universe_signature,
         "universe_display": universe_display,
         "min_bars": args.min_bars,
+        "top_n": args.top_n,
+        "top_n_hold_ratio": args.top_n_hold_ratio,
         "dry_run": args.dry_run,
         "seasonal_carry_filter": seasonal_carry_filter,
         "portfolio_vol_target": portfolio_vol_target,

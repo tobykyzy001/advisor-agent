@@ -29,6 +29,8 @@ FUTURES_SANDBOX_KEYS = {
     "portfolio_vol_target",
     "rebalance_buffer",
     "seasonal_carry_filter",
+    "top_n",
+    "top_n_hold_ratio",
 }
 
 
@@ -76,7 +78,7 @@ def decorate_futures_payload(raw: dict) -> dict:
         elif action in {"缓冲带免动", "无变化"} and abs(target - exec_weight) <= 1e-4:
             item["rebalance_action"] = "持仓一致"
     action_counts = {
-        "rebalance": sum(1 for item in items if item.get("rebalance_action") in {"需调仓", "需调仓(转向)"}),
+        "rebalance": sum(1 for item in items if item.get("rebalance_action") in {"需调仓", "需调仓(转向)", "需调仓(轮出)"}),
         "roll": sum(1 for item in items if item.get("rebalance_action") == "换月移仓"),
         "buffered": sum(1 for item in items if item.get("rebalance_action") == "缓冲带免动"),
         "aligned": sum(1 for item in items if item.get("rebalance_action") == "持仓一致"),
@@ -113,6 +115,8 @@ def decorate_futures_payload(raw: dict) -> dict:
         "wsr_date": raw.get("wsr_date"),
         "profile": profile,
         "profile_label": PROFILE_LABELS.get(profile, profile),
+        "top_n": int(params.get("top_n", 0) or 0),
+        "top_n_hold_ratio": float(params.get("top_n_hold_ratio", 1.5) or 1.5),
         "params": params,
         "items": items,
         "skipped": raw.get("skipped") or [],
@@ -286,6 +290,8 @@ def sandbox_futures(root: str | Path, overrides: dict | None = None) -> dict:
         "vol_target": "--vol-target",
         "portfolio_vol_target": "--portfolio-vol-target",
         "rebalance_buffer": "--rebalance-buffer",
+        "top_n": "--top-n",
+        "top_n_hold_ratio": "--top-n-hold-ratio",
     }
     for key, flag in mapping.items():
         if key in clean and clean[key] is not None:

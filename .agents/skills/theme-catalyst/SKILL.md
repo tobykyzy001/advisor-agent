@@ -22,6 +22,9 @@ description: A股题材记忆股池维护、突发催化分级与早盘9:25集�
 - 运行时不再读取或合并插件包内静态 `themes_registry.json`；工作区 `output/theme-catalyst/themes_registry.overlay.json` 是唯一活跃题材记忆真源。
 - 结构：`{"version": "workspace-dynamic", "themes": { "<theme_id>": {"name": "...", "keywords": [...], "updated_at": "YYYY-MM-DD", "summary": "...", "members": [...], "blacklist": []}}}`。成员逐只含 `ts_code`、`name`、`tier`、`board_limit`、`purity`、`note`、`last_verified_at`、`active`（默认 true；`active:false` 的退潮老票不进入 `_active_members` 与竞价池）。
 - 盘前检索窗口：T-1 15:00 至 T 09:15，覆盖隔夜新闻、公告与 08:00–09:00 卖方晨报/早间电报，`pub_time` 必须 <= T 09:15:00。新热点核验 3–8 只核心 A 股写入；命中已有题材必须复核成员近期辨识度与相关性，补入新晋龙头/20cm 先锋，将明显掉队旧成员标 `active:false` 并在 note 写明原因与日期。
+- 09:00 盘前建池可从隔夜与晨报中并列筛选 1～3 个最强 S/A 级可核验题材写入 `plans/<date>.json` 的 `themes: [{event, theme_meta}, ...]`（每题材 3–6 只核心票，总池 6–15 只），同时兼容单题材 `{event, theme_meta}`。09:25:02 对每个题材独立判锚，绝不跨题材串用锚点，再按 `theme_summaries` 竞价赛马择强；同一股票跨题材时仅保留赛马更高题材的主归属并记 `also_in_themes`。
+- 晚间排雷必须结构化：逐只核查公告，成员写 `risk_flag`（`clarification_deny`=明确澄清无相关业务/订单，引擎等同黑名单剔除；`cooling_warning`=T-1 晚风险提示/异动降温；正常 `null`），事件写 `cooling_notice_count`。当 `cooling_warning` 且集中降温数 >=3，高位老 10cm 龙头不进入右侧 picks。
+- 买点四道防退潮关卡：`max_drawdown_since_peak` 保留见顶后最大过程回撤（避免 T-1 反抽掩盖套牢区）；见顶不足 22 日、换手未消化且阶段深跌后反抽至前高下方 0.92–1.01 的左肩区会被 `RESISTANCE_TRAP` 拦截。10cm 锁板/强高开锚点要求纯度 high/medium，弱封单或回补一字板稳健竞价量比 >30% 视为爆量漏单不确认。容量中军全部绿盘且大额竞价构成 Core Veto，前排不追高。Stage 2 同时产出 `holding_exits`（在途账本多头/投机持仓/昨日 picks 的 EXIT_NOW、WATCH_SEAL_OR_TRIM、HOLD_STRONG 体检）与 `intraday_discipline`，只预警不自动交易。
 - 不得编造成员、业务关系或角色；能核验的热点先入池，证据不够的再列“证据不足暂未入池”。入池只是研究台账维护，不产生买点，最终路由仍只由 Python 引擎决定。
 
 ## 标准调用命令

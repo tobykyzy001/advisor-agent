@@ -42,7 +42,9 @@ class TestThemeCatalystEngine(unittest.TestCase):
             "000034.SZ": AuctionBar("000034.SZ", open_pct=3.8, auction_amt=18000, prev_day_amt=250000),
         }
 
-        res = evaluate_auction_dispatch(self.theme_meta, event, histories, auctions, macro_sentiment_quantile=0.65)
+        meta = json.loads(json.dumps(self.theme_meta))
+        next(m for m in meta["members"] if m["ts_code"] == "000158.SZ")["purity"] = "medium"
+        res = evaluate_auction_dispatch(meta, event, histories, auctions, macro_sentiment_quantile=0.65)
         self.assertEqual(res["action"], "TRIGGER_ENTRY")
         self.assertEqual(res["anchors"][0]["ts_code"], "000158.SZ")
         pick_codes = [p["ts_code"] for p in res["picks"]]

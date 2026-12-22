@@ -1012,3 +1012,305 @@ console.log('settings persistence ok')
     boot = ui[boot_start:boot_end]
     assert boot.index("setWorkspaceRoot(root)") < boot.index("await loadState('', root, false, dryRun)")
     assert "setWorkspaceRoot('')" in boot
+
+
+def test_futures_topn_round_robin_hold_band_and_portfolio_vol(tmp_path: Path) -> None:
+    candidates = [
+        {"code": "A.SHF", "sector": "有色", "composite": 0.50, "uninflated_strength": 0.25, "strong_resonance": False},
+        {"code": "B.SHF", "sector": "有色", "composite": 0.50, "uninflated_strength": 0.48, "strong_resonance": True},
+        {"code": "C.DCE", "sector": "黑色", "composite": -0.30, "uninflated_strength": 0.22, "strong_resonance": False},
+        {"code": "D.DCE", "sector": "农产品", "composite": -0.80, "uninflated_strength": 0.15, "strong_resonance": True},
+        {"code": "E.INE", "sector": "航运", "composite": 0.30, "uninflated_strength": 0.30, "strong_resonance": False},
+    ]
+    ranked = _futures_module.rank_top_n_candidates(candidates)
+    assert ranked == ["B.SHF", "E.INE", "C.DCE", "A.SHF"]
+    assert "D.DCE" not in ranked  # 单腿KAMA强度0.15不虚增至1.0，也不拿来凑数
+    items = [dict(c, raw_lev=c["composite"], contract="x") for c in candidates[:3]]
+    prev = {"items": [{"code": "C.DCE", "exec_weight_pct": -0.05}]}
+    selected = _futures_module.select_top_n(items, prev, top_n=2, hold_ratio=1.5)
+    assert selected == {"C.DCE": "老仓保持带", "B.SHF": "TopN入选"}
+    counts = _futures_module.apply_rebalance_buffer(items, prev, buffer_pct=0.20, vol_target=0.15, port_vol_mult=1.0, top_n=2, top_n_hold_ratio=1.5)
+    assert set(counts) == {"rebalance", "roll", "hold", "init"}
+    by_code = {it["code"]: it for it in items}
+    assert by_code["B.SHF"]["selected_in_top_n"] is True
+    assert by_code["A.SHF"]["rebalance_action"] == "未入精选池" and by_code["A.SHF"]["target_weight_pct"] == 0.0
+    # 零前视 Top-N 二阶波控采用浓缩分母；与全池基准分开计算。
+    _make_futures_cache(tmp_path)
+    loaded = {}
+    for code in list(UNIVERSE_META)[:12]:
+        loaded[code] = json.loads((tmp_path / "output/futures-signal/cache" / f"{code.replace('.', '_')}.json").read_text())["series"]
+    full = _futures_module.calc_portfolio_vol_multiplier(loaded, portfolio_vol_target=0.10, top_n=0)
+    top = _futures_module.calc_portfolio_vol_multiplier(loaded, portfolio_vol_target=0.10, top_n=6)
+    assert top[2] > 0 and 1.0 <= top[0] <= 4.0
+    assert full[0] != top[0]
+
+
+def test_multi_theme_independent_anchors_race_and_legacy_compat() -> None:
+    def theme(code, name, members):
+        return {
+            "event": {"theme_id": code, "catalyst_level": "A", "pub_time": "2026-12-19T08:00:00", "decision_time": "2026-12-21T09:25:00", "summary": name},
+            "theme_meta": {"name": name, "members": members, "blacklist": []},
+        }
+    a = theme("theme_a", "强题材A", [
+        {"ts_code": "600001.SH", "name": "A龙头", "tier": "leader_10cm", "board_limit": 10.0, "purity": "high"},
+        {"ts_code": "600002.SH", "name": "交集票", "tier": "capacity_core", "board_limit": 10.0, "purity": "medium"},
+        {"ts_code": "600003.SH", "name": "A中军", "tier": "capacity_core", "board_limit": 10.0, "purity": "high"},
+    ])
+    b = theme("theme_b", "弱题材B", [
+        {"ts_code": "600004.SH", "name": "B龙头", "tier": "leader_10cm", "board_limit": 10.0, "purity": "medium"},
+        {"ts_code": "600005.SH", "name": "B弹性", "tier": "elastic_20cm", "board_limit": 20.0, "purity": "high"},
+        {"ts_code": "600002.SH", "name": "交集票", "tier": "capacity_core", "board_limit": 10.0, "purity": "medium"},
+    ])
+    quotes = {
+        "600001.SH": (5.0, 50000, 100000), "600002.SH": (1.0, 1000, 100000),
+        "600003.SH": (3.0, 20000, 100000), "600004.SH": (4.6, 1500, 100000),
+        "600005.SH": (2.5, 1000, 100000),
+    }
+    snapshot = {"trade_date": "2026-12-21", "samples": {
+        code: {"open_pct": v[0], "auction_amt": v[1], "prev_day_amt": v[2], "bid_lock_ratio": 0.0}
+        for code, v in quotes.items()
+    }}
+    payload = {"trade_date": "2026-12-21", "event": a["event"], "theme_meta": a["theme_meta"], "themes": [a, b], "macro_sentiment_quantile": 0.55, "config": {}, "histories": {}, "market_context": {}}
+    result = hub_runtime.evaluate_snapshot(payload, snapshot)
+    assert result["action"] == "TRIGGER_ENTRY"
+    assert result["theme_summaries"][0]["theme_id"] == "theme_a"
+    assert result["theme_summaries"][1]["theme_id"] == "theme_b"
+    assert result["theme_summaries"][1]["anchor_confirmed"] is False
+    assert all(p["theme_id"] == "theme_a" for p in result["picks"])
+    diags = result["candidate_diagnostics"]
+    assert len({d["ts_code"] for d in diags}) == len(diags) == 5
+    shared = next(d for d in diags if d["ts_code"] == "600002.SH")
+    assert shared["theme_id"] == "theme_a" and shared["also_in_themes"][0]["theme_id"] == "theme_b"
+    b_only = next(d for d in diags if d["ts_code"] == "600005.SH")
+    assert b_only["theme_id"] == "theme_b" and b_only["theme_action"] != "TRIGGER_ENTRY"
+    # 单题材旧格式仍兼容，并自动产生 theme_summaries。
+    single = hub_runtime.evaluate_snapshot({**payload, "themes": [a]}, snapshot)
+    assert single["action"] == "TRIGGER_ENTRY" and single["theme_summaries"][0]["theme_id"] == "theme_a"
+    ui = (ROOT / "lib/research-hub-ui.js").read_text(encoding="utf-8")
+    assert "'所属题材'" in ui and "research-hub-theme-race" in ui
+    client = (ROOT / "lib/client.js").read_text(encoding="utf-8")
+    assert "theme_summaries" in client and "1～3 个" in client
+
+
+def test_20261222_real_snapshot_buy_side_four_guards_and_holding_exit() -> None:
+    stage1 = json.loads((ROOT / "src/research-hub/replays/2026-12-22.stage1.json").read_text(encoding="utf-8"))
+    snapshot = json.loads((ROOT / "src/research-hub/replays/2026-12-22.snapshot.json").read_text(encoding="utf-8"))
+    payload = stage1["payload"]
+    # 真实截面生成时尚无过程回撤字段，按当日 T-1 日线口径补齐已验证的格尔软件左肩数据。
+    payload["histories"]["603232.SH"].update({"max_drawdown_since_peak": 0.15, "peak_price": 24.67, "prev_close": 23.01})
+    result = hub_runtime.evaluate_snapshot(payload, snapshot)
+    post = next(s for s in result["theme_summaries"] if s["theme_id"] == "post_quantum_security")
+    assert post["anchor_confirmed"] is False
+    assert "容量中军竞价水下负反馈" in post["reason"]
+    diags = {d["ts_code"]: d for d in result["candidate_diagnostics"] if d["theme_id"] == "post_quantum_security"}
+    assert diags["603232.SH"]["checks"]["cooled"]["passed"] is False
+    assert "左肩套牢区" in diags["603232.SH"]["checks"]["cooled"]["actual"] or "OVERHEATED" in diags["603232.SH"]["checks"]["cooled"]["actual"]
+    assert diags["002583.SZ"]["theme_anchor_confirmed"] is False
+    assert all(p["ts_code"] != "603232.SH" for p in result["picks"])
+    # 模拟昨日持有格尔软件：竞价撞 24.67 前高左肩，同时所属题材无锚点、中军绿盘，必须 EXIT_NOW。
+    payload["held_positions"] = [{"ts_code": "603232.SH", "name": "格尔软件", "source": "prev_day_pick", "themes": ["post_quantum_security"]}]
+    exited = hub_runtime.evaluate_snapshot(payload, snapshot)
+    item = next(h for h in exited["holding_exits"] if h["ts_code"] == "603232.SH")
+    assert item["action"] == "EXIT_NOW"
+    assert "左肩套牢" in item["reason"]
+    assert "无锚点" in item["reason"] and "容量中军" in item["reason"]
+    assert "分时" in exited["intraday_discipline"]
+    ui = (ROOT / "lib/research-hub-ui.js").read_text(encoding="utf-8")
+    assert "research-hub-holding-exits" in ui and "T+1 早盘去留体检" in ui
+    client = (ROOT / "lib/client.js").read_text(encoding="utf-8")
+    assert "在途持仓与昨日入选 T+1 卖出/止盈预警" in client
+    build = subprocess.run(["node", str(ROOT / "scripts/build_research_hub_client.mjs"), "--check"], cwd=str(ROOT), capture_output=True, text=True, timeout=60, check=False)
+    assert build.returncode == 0, build.stdout + build.stderr
+
+
+def test_stage1_catchup_window_and_claim_guard(tmp_path: Path) -> None:
+    """验证 scheduler.js 的 stage1 补触发：09:05 自动补触发、09:26 不再补、
+    已认领或已有 plan 时不重复触发；并校验 STAGE1_CATCHUP_END 导出。"""
+    script = r"""
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+const workspace = process.argv[1]
+const repo = process.argv[2]
+const schedMod = await import(pathToFileURL(`${repo}/src/research-hub/scheduler.js`).href)
+assert.equal(schedMod.STAGE1_CATCHUP_END, '09:24:00')
+// 上海时间 2026-12-21（周一）09:05 → UTC 01:05；09:26 → UTC 01:26。
+const inWindow = (s) => schedMod.inStage1CatchupWindow(new Date(s))
+assert.equal(inWindow('2026-12-21T01:00:00Z'), true)
+assert.equal(inWindow('2026-12-21T01:05:00Z'), true)
+assert.equal(inWindow('2026-12-21T01:23:59Z'), true)
+assert.equal(inWindow('2026-12-21T01:24:00Z'), false)
+assert.equal(inWindow('2026-12-21T01:26:00Z'), false)
+assert.equal(inWindow('2026-12-21T00:59:59Z'), false)
+// 周六不补触发。
+assert.equal(inWindow('2026-12-19T01:05:00Z'), false)
+
+const scheduler = schedMod.createResearchHubScheduler({
+  pluginRoot: repo, getWorkspaceRoot: () => workspace, python: 'python3', logger: { warn() {}, error() {} },
+})
+const date = '2026-12-21'
+// 09:05 未建池、未认领：自动补触发并入队 stage1。
+const first = await scheduler.maybeCatchupStage1(new Date('2026-12-21T01:05:00Z'))
+assert.ok(first && first.queued === true)
+let task = scheduler.getPendingSessionTask(workspace)
+assert.ok(task && task.stage === 'stage1' && task.tradeDate === date)
+// 已有待认领任务时再次补触发不重复入队。
+const again = await scheduler.maybeCatchupStage1(new Date('2026-12-21T01:06:00Z'))
+assert.equal(again, null)
+assert.equal(scheduler.getPendingSessionTask(workspace).stage, 'stage1')
+const pendingBefore = JSON.stringify(scheduler.getStatus().pendingSessionTask)
+
+// 09:26 已越过补触发窗口：不再补触发。
+const lateTask = await scheduler.maybeCatchupStage1(new Date('2026-12-21T01:26:00Z'))
+assert.equal(lateTask, null)
+
+// 认领后（claim_at 已写入）且无 pending：不重复触发。
+const claimed = await scheduler.claimScheduledSession(workspace, { stage: 'stage1', tradeDate: date })
+assert.ok(claimed.task && claimed.dispatch.stage1_claim_at)
+const dispatchAfterClaim = schedMod.readSessionDispatch(workspace, date)
+assert.ok(dispatchAfterClaim.stage1_claim_at)
+const afterClaim = await scheduler.maybeCatchupStage1(new Date('2026-12-21T01:10:00Z'))
+assert.equal(afterClaim, null)
+assert.equal(scheduler.getPendingSessionTask(workspace), null)
+assert.equal(JSON.stringify(schedMod.readSessionDispatch(workspace, date)), JSON.stringify(dispatchAfterClaim))
+
+// 已有正式 plan 文件时不触发（即使未认领）。
+const planDir = join(workspace, 'output', 'research-hub', 'plans')
+mkdirSync(planDir, { recursive: true })
+writeFileSync(join(planDir, `${date}.json`), '{}', 'utf8')
+assert.ok(existsSync(join(planDir, `${date}.json`)))
+const fresh = schedMod.createResearchHubScheduler({
+  pluginRoot: repo, getWorkspaceRoot: () => workspace, python: 'python3', logger: { warn() {}, error() {} },
+})
+const withPlan = await fresh.maybeCatchupStage1(new Date('2026-12-21T01:05:00Z'))
+assert.equal(withPlan, null)
+assert.equal(fresh.getPendingSessionTask(workspace), null)
+console.log('stage1 catchup ok')
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script, str(tmp_path), str(ROOT)],
+        capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "stage1 catchup ok" in proc.stdout
+
+
+def test_scheduled_session_release_requeues_unbound_claims(tmp_path: Path) -> None:
+    """验证 release 动作：sessionId 为空时清除 claim_at 并重新入队；
+    sessionId 已绑定时不释放。"""
+    script = r"""
+import { Readable } from 'node:stream'
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const workspace = process.argv[1]
+const repo = process.argv[2]
+const host = await import(pathToFileURL(`${repo}/src/index.js`).href)
+const schedMod = await import(pathToFileURL(`${repo}/src/research-hub/scheduler.js`).href)
+const settings = { get: () => ({ researchHubWorkspace: workspace }), watch: () => () => {}, update: async () => {} }
+const scheduler = schedMod.createResearchHubScheduler({
+  pluginRoot: repo, getWorkspaceRoot: () => workspace, python: 'python3', logger: { warn() {}, error() {} },
+})
+const handler = host.createResearchHubScheduledSessionHandler(settings, scheduler)
+function req(method, body) {
+  const r = method === 'POST' ? Readable.from([Buffer.from(JSON.stringify(body || {}))]) : Readable.from([])
+  r.method = method; r.url = '/plugins/advisor-agent/research-hub/scheduled-session'
+  r.socket = { remoteAddress: '127.0.0.1' }; r.headers = { host: '127.0.0.1:50142' }; return r
+}
+function invoke(r) {
+  return new Promise((resolve, reject) => {
+    const res = { writeHead(s) { this.status = s }, end(chunk) { resolve({ status: this.status, json: JSON.parse(chunk) }) } }
+    Promise.resolve(handler(r, res)).catch(reject)
+  })
+}
+const date = '2026-12-21'
+scheduler.enqueueScheduledSession(workspace, date, 'stage1')
+const claimed = await invoke(req('POST', { workspaceRoot: workspace, action: 'claim', tradeDate: date }))
+assert.ok(claimed.json.task && claimed.json.task.stage === 'stage1')
+let dispatch = schedMod.readSessionDispatch(workspace, date)
+assert.ok(dispatch.stage1_claim_at)
+assert.equal(dispatch.stage1_session_id, null)
+assert.equal(scheduler.getPendingSessionTask(workspace), null)
+
+// 投递失败：sessionId 为空时 release 清除认领并重新入队。
+const released = await invoke(req('POST', { workspaceRoot: workspace, action: 'release', tradeDate: date, stage: 'stage1' }))
+assert.equal(released.status, 200)
+assert.deepEqual(released.json.released, ['stage1'])
+dispatch = schedMod.readSessionDispatch(workspace, date)
+assert.equal(dispatch.stage1_claim_at, null)
+assert.equal(dispatch.stage1_session_id, null)
+const requeued = scheduler.getPendingSessionTask(workspace)
+assert.ok(requeued && requeued.stage === 'stage1' && requeued.tradeDate === date)
+const reclaim = await invoke(req('POST', { workspaceRoot: workspace, action: 'claim', tradeDate: date }))
+assert.ok(reclaim.json.task && reclaim.json.task.stage === 'stage1')
+
+// 已成功绑定 sessionId 的任务不允许释放。
+const reported = await invoke(req('POST', { workspaceRoot: workspace, action: 'report', tradeDate: date, stage: 'stage1', sessionId: 'sess-09am' }))
+assert.equal(reported.status, 200)
+const claimAtBefore = schedMod.readSessionDispatch(workspace, date).stage1_claim_at
+const refused = await invoke(req('POST', { workspaceRoot: workspace, action: 'release', tradeDate: date, stage: 'stage1' }))
+assert.equal(refused.status, 200)
+assert.deepEqual(refused.json.released, [])
+dispatch = schedMod.readSessionDispatch(workspace, date)
+assert.equal(dispatch.stage1_session_id, 'sess-09am')
+assert.equal(dispatch.stage1_claim_at, claimAtBefore)
+assert.equal(scheduler.getPendingSessionTask(workspace), null)
+console.log('scheduled-session release ok')
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script, str(tmp_path), str(ROOT)],
+        capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "scheduled-session release ok" in proc.stdout
+
+
+def test_wechat_notify_config_defaults_and_persistence(tmp_path: Path) -> None:
+    """验证 src/index.js 的 wechatNotifyEnabled / wechatTarget 默认值与持久化。"""
+    script = r"""
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+const repo = process.argv[1]
+const configPath = process.argv[2]
+const mod = await import(pathToFileURL(`${repo}/src/index.js`).href)
+const host = {
+  get: () => ({ researchHubWorkspace: '', enabled: true }),
+  update: async () => { throw new Error('host schemastery unavailable') },
+}
+const scope = mod.createPersistentSettingsScope({}, host, { configPath })
+const initial = scope.get()
+assert.equal(initial.wechatNotifyEnabled, true)
+assert.equal(initial.wechatTarget, '文件传输助手')
+await scope.update({ wechatNotifyEnabled: false, wechatTarget: '我的手机' })
+assert.equal(scope.get().wechatNotifyEnabled, false)
+assert.equal(scope.get().wechatTarget, '我的手机')
+const disk = JSON.parse(readFileSync(configPath, 'utf8'))
+assert.equal(disk.wechatNotifyEnabled, false)
+assert.equal(disk.wechatTarget, '我的手机')
+// 重启后从磁盘恢复。
+const reloaded = mod.createPersistentSettingsScope({}, null, { configPath })
+assert.equal(reloaded.get().wechatNotifyEnabled, false)
+assert.equal(reloaded.get().wechatTarget, '我的手机')
+// 空接收对象回退默认「文件传输助手」。
+await reloaded.update({ wechatTarget: '   ' })
+assert.equal(reloaded.get().wechatTarget, '文件传输助手')
+// 配置项说明文案。
+const source = readFileSync(`${repo}/src/index.js`, 'utf8')
+assert.ok(source.includes('结论通过 Computer Use 微信推送到手机'))
+assert.ok(source.includes('微信接收对象（默认「文件传输助手」，也可填备注名或群名）'))
+console.log('wechat config persistence ok')
+"""
+    config_path = tmp_path / "config" / "settings.json"
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script, str(ROOT), str(config_path)],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "wechat config persistence ok" in proc.stdout
+
+    client = (ROOT / "lib/client.js").read_text(encoding="utf-8")
+    assert "wechatNotifyEnabled" in client and "wechatTarget" in client
+    assert "Command+F" in client and "Computer Use" in client
+    assert "buildWechatNotifyStep" in client
+    assert "action: 'release'" in client
